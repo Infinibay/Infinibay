@@ -1,124 +1,166 @@
-# Infinibay
+<p align="center">
+  <a href="https://www.infinibay.net">
+    <img src="./docs/assets/logo.svg" alt="Infinibay Logo" width="88" height="88" />
+  </a>
+</p>
 
-Enterprise Virtual Desktop Infrastructure (VDI) platform powered by **Infinibay Core** (`@infinibay/core` / KVM-QEMU), **Infinibay Agent** (`infinibay-agent`), **Harbor UI** (Next.js), PostgreSQL, GraphQL, and optional **InfiniGPU** hardware GPU sharing with **Infinibay Client** (*powered by InfiniGPU*).
+<h1 align="center">Infinibay</h1>
+
+<p align="center">
+  <strong>Open-source, self-hosted Virtual Desktop Infrastructure (VDI) with native 60 FPS shared GPU streaming.</strong><br />
+  Deploy Windows 11, Ubuntu &amp; Fedora virtual desktops on your own Linux servers in 5 minutes — <strong>$0 per seat</strong> under AGPL-3.0.
+</p>
+
+<p align="center">
+  <a href="https://www.infinibay.net"><img src="https://img.shields.io/badge/Website-infinibay.net-0284c7?style=flat-square" alt="Website" /></a>
+  <a href="https://github.com/Infinibay/Infinibay/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/Release-v0.1.0-10b981?style=flat-square" alt="Release v0.1.0" /></a>
+  <a href="https://www.infinibay.net/docs/user-guide"><img src="https://img.shields.io/badge/Docs-10--Chapter%20User%20Guide-6366f1?style=flat-square" alt="User Guide" /></a>
+  <a href="https://github.com/Infinibay/Infinibay/discussions"><img src="https://img.shields.io/badge/Community-Discussions-f59e0b?style=flat-square" alt="Discussions" /></a>
+  <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-334155?style=flat-square" alt="License AGPL-3.0" />
+</p>
+
+<p align="center">
+  <a href="https://www.infinibay.net">
+    <img src="./docs/assets/overview-studio.jpg" alt="Infinibay Harbor Studio Fleet Overview" width="100%" />
+  </a>
+  <br />
+  <sub><em>Watch live 60 FPS demos (Blender 5.0 Native Vulkan, Godot 3D, 5-step OS Wizard &amp; Multi-GPU Pools) at <a href="https://www.infinibay.net">infinibay.net</a></em></sub>
+</p>
 
 ---
 
-## Quick Start
+## Why Infinibay?
 
-### 1. Interactive Installer (Recommended)
+Running Windows and Linux virtual desktops with real GPU acceleration shouldn't force teams to pay **$537/seat/month** for cloud GPU desktops or get locked into VMware/Broadcom & Citrix per-seat renewals.
 
-Run the unified initializer script — it checks prerequisites (offering to install missing packages on Debian/Ubuntu, Fedora/RHEL, or Arch/CachyOS), generates cryptographically secure secrets in `.env`, and lets you choose **Production** or **Development** mode:
+- **Hyperion KVM VMM + Unattended OS Provisioning** — Create **Windows 11 Pro** (UEFI + `swtpm` TPM 2.0 + VirtIO), **Ubuntu 24.04 LTS**, and **Fedora Workstation** desktops through a 5-step wizard with live host capacity impact.
+- **Helios Shared Virtual GPU (Multi-Vendor)** — Share physical **NVIDIA, AMD, or Intel** GPUs concurrently across multiple VMs for native **Vulkan & CUDA** workloads (Blender, Godot, CAD, AI) with zero per-seat vGPU licensing fees.
+- **InfiniGPU Native 60 FPS Client (Rust)** — Hardware-accelerated desktop viewer for **Windows, macOS (Universal), and Linux** supporting 1-click `infinibay://connect` links, persistent display resolution, bidirectional audio/mic, USB 3.0 redirection (`usbredir`), clipboard sync, drag-and-drop uploads, and 9p shared folders.
+- **Harbor Studio Admin + 1-Click `/workspace`** — Separate operator console and dead-simple employee portal, declarative **Blueprints** (visual form + `</> YAML`), **Golden Images**, **Desktop Pools**, and **Smart Auto-Sleep** with wake-on-connect.
+- **Zero-Trust Departments & Security** — Per-department isolated subnets, `nftables` firewalling, website/domain & IP blocking, WireGuard VPN, RBAC + **LDAP / Active Directory** sync, snapshots/backups, and hash-verified audit logs (`/events`).
+- **Self-Hosted & Multi-Node HA** — Single-command Docker Compose deployment (`./infinibay-init.sh --prod --gpu`), automatic HTTPS via Caddy, white-label **Theme Studio**, and multi-node high availability.
+
+---
+
+## Download Infinibay Client (`v0.1.0`)
+
+Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` links from `/workspace`:
+
+| Platform | Package | Direct Download |
+| :--- | :--- | :--- |
+| **Windows (x64)** | Inno Setup Installer (registers `infinibay://`) | [Infinibay-Client-win-x64.exe](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64.exe) · [Portable .zip](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64-portable.zip) |
+| **macOS (Apple Silicon + Intel)** | Universal `.dmg` (`arm64` + `x86_64`) | [Infinibay-Client-macos-universal.dmg](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-macos-universal.dmg) |
+| **Linux (x86_64)** | Portable `.AppImage` & Debian/Ubuntu `.deb` | [Infinibay-Client-linux-x86_64.AppImage](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-linux-x86_64.AppImage) · [Ubuntu/Debian .deb](https://www.infinibay.net/downloads/client/latest/infinibay-client-linux-amd64.deb) |
+| **Verification** | SHA-256 Checksums | [SHA256SUMS.txt](https://www.infinibay.net/downloads/client/latest/SHA256SUMS.txt) · [GitHub Releases](https://github.com/Infinibay/Infinibay/releases/tag/v0.1.0) |
+
+---
+
+## 5-Minute Server Quick Start
+
+**Host prerequisites:** x86_64 Linux (Debian 12+, Ubuntu 22.04/24.04, Fedora 40+, Arch/CachyOS), hardware virtualization (`/dev/kvm`), Docker Engine + Compose v2, and optional NVIDIA / AMD / Intel GPU.
+
+### Option 1: Self-Contained Release Tarball (Recommended)
+
+Zero Rust or Demantoid compilers required on the host — includes prebuilt Hyperion VMM, guest agent binaries, and Helios GPU bundles:
 
 ```bash
-./infinibay-init.sh
-```
-
-### 2. Production Mode
-
-Builds optimized production containers (`docker-compose.yml`), runs Prisma migrations, executes `production-preflight`, and pre-downloads VirtIO drivers for Windows VMs:
-
-```bash
-# Standard production deployment
-./infinibay-init.sh --prod
-
-# Production with InfiniGPU hardware GPU passthrough
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.0/infinibay-v0.1.0-linux-x86_64.tar.gz
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.0/infinibay-v0.1.0-linux-x86_64.tar.gz.sha256
+sha256sum -c infinibay-v0.1.0-linux-x86_64.tar.gz.sha256
+tar -xzf infinibay-v0.1.0-linux-x86_64.tar.gz
+cd infinibay-v0.1.0
 ./infinibay-init.sh --prod --gpu
-
-# Non-interactive / CI automation
-./infinibay-init.sh --prod --yes
 ```
 
-### 3. Development Mode (Live Hot-Reload)
-
-Starts the full stack with live `nodemon` backend reload and Next.js HMR (`docker-compose.yml` + `docker-compose.dev.yml`), ensuring **Infinibay Core** (`core/`) is built and Prisma is synced:
+### Option 2: Clone & Fetch Pinned Component Tags (`release-manifest.json`)
 
 ```bash
-./infinibay-init.sh --dev
+git clone https://github.com/Infinibay/Infinibay.git
+cd Infinibay
+git checkout v0.1.0
+./scripts/release.sh fetch
+./scripts/release.sh check
+./infinibay-init.sh --prod --gpu
+```
 
-# With InfiniGPU passthrough
+### Option 3: AI-Assisted Installation
+
+Using **Antigravity**, **Claude Code**, **Cursor**, or **Gemini CLI**? Paste [`docs/AI_INSTALL_PROMPT.md`](./docs/AI_INSTALL_PROMPT.md) (EN / ES) and let your coding agent check `/dev/kvm` and GPU prerequisites, configure `.env`, start the stack, and verify health endpoints automatically.
+
+### Development Mode
+
+```bash
 ./infinibay-init.sh --dev --gpu
-```
-
-Day-to-day development helpers via `./dev.sh`:
-
-```bash
-./dev.sh logs            # Follow live logs (frontend, backend, postgres)
-./dev.sh restart backend # Restart a single service
 ./dev.sh status          # Show container status
-./dev.sh stop            # Stop containers (preserves DB and node_modules)
+./dev.sh logs            # Follow live logs
+./dev.sh restart backend # Restart a single service
+./dev.sh stop            # Stop stack (preserves DB and volumes)
 ```
-
-### 4. Multi-Vendor GPU Acceleration (NVIDIA, AMD & Intel) & Infinibay Client
-
-When you enable `--gpu`, `./infinibay-init.sh` automatically detects your host GPU and generates `docker-compose.gpu.local.yml`:
-
-- **NVIDIA GPUs:** Automatically stages your host NVIDIA EGL/CUDA/Vulkan libraries and mounts all present `/dev/nvidia*` devices (works with 1 or multiple GPUs).
-- **AMD / Intel GPUs:** Uses standard `/dev/dri` with Mesa Vulkan (`RADV`/`ANV`) and VA-API hardware encoding inside Docker — no NVIDIA drivers required.
-- Both `infinigpu-host` (`:9444/health`) and `helios-host` (`:9454/v1/health`) start automatically as Docker containers alongside `backend`.
-
-To connect from a workstation with low-latency hardware decoding, audio/mic, and USB redirection, download **Infinibay Client** (*powered by InfiniGPU*) from [GitHub Releases](https://github.com/infinibay/infinibay/releases) (supports `infinibay://connect?...` 1-click links and `.infinibay` files).
 
 ---
 
-## AI-Assisted Installation
+## Inside Harbor Studio
 
-Prefer to let an AI coding assistant (**Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, etc.) inspect your machine, install prerequisites, configure `.env`, and verify the stack for you?
-
-Copy and paste our ready-to-use prompt from **[`docs/AI_INSTALL_PROMPT.md`](./docs/AI_INSTALL_PROMPT.md)** (available in English and Spanish).
+<table>
+  <tr>
+    <td width="33%">
+      <img src="./docs/assets/wizard-os.jpg" alt="5-Step Unattended Desktop Wizard" /><br />
+      <sub><strong>5-Step Unattended Wizard</strong> — Windows 11, Ubuntu &amp; Fedora with TPM 2.0 &amp; live capacity impact</sub>
+    </td>
+    <td width="33%">
+      <img src="./docs/assets/infrastructure-gpu.jpg" alt="Helios Shared Multi-GPU Pools" /><br />
+      <sub><strong>Helios GPU Pools</strong> — Share NVIDIA, AMD &amp; Intel GPUs across concurrent VMs</sub>
+    </td>
+    <td width="33%">
+      <img src="./docs/assets/departments-firewall.jpg" alt="Zero-Trust Departments & Firewall" /><br />
+      <sub><strong>Departments &amp; Firewall</strong> — Isolated subnets, web/IP blocking, WireGuard VPN &amp; Auto-Sleep</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Access URLs
 
 | Service | Default URL |
-| --- | --- |
+| :--- | :--- |
 | **Unified Web Portal (Caddy)** | `http://localhost:8080` |
-| **Web UI (Direct Frontend)** | `http://localhost:3000` |
-| **GraphQL API** | `http://localhost:4000/graphql` |
 | **Initial Setup Wizard** | `http://localhost:8080/setup` |
-| **InfiniGPU Host Health** *(optional)* | `http://127.0.0.1:9444/health` |
+| **Employee Workspace Portal** | `http://localhost:8080/workspace` |
+| **GraphQL API** | `http://localhost:4000/graphql` |
+| **InfiniGPU Host Health** *(with `--gpu`)* | `http://127.0.0.1:9444/health` |
+| **Helios vGPU Health** *(with `--gpu`)* | `http://127.0.0.1:9454/v1/health` |
 
 ---
 
 ## Documentation
 
-- **[AI Install Prompt](./docs/AI_INSTALL_PROMPT.md)** — Copy-paste prompt for guided AI-assisted setup (EN / ES)
-- **[Quickstart Guide](./docs/QUICKSTART.md)** — Production deployment, Caddy automatic HTTPS, and initial `/setup` walkthrough
-- **[IT Administrator Guide](./docs/ADMIN_GUIDE.md)** — Departments, OS ISOs, Blueprints, and employee workspaces
-- **[Upgrade & Recovery Guide](./docs/UPGRADE_AND_RECOVERY.md)** — Upgrades, PostgreSQL backups, and diagnostics
+- **[Complete 10-Chapter User Guide](https://www.infinibay.net/docs/user-guide)** — Step-by-step guides & video walkthroughs covering `/setup`, desktops, `/workspace`, Blueprints (UI & YAML), Pools & Auto-Sleep, Apps & Remote Commands, Departments & Website/IP Blocking, Users/LDAP, Snapshots & Health, and GPU/HA/Theme Studio
+- **[5-Minute Installation Guide](https://www.infinibay.net/docs/getting-started/installation)** & **[Quickstart](https://www.infinibay.net/docs/getting-started/quickstart)**
+- **[AI Install Prompt](./docs/AI_INSTALL_PROMPT.md)** — Guided setup prompt for AI coding agents (EN / ES)
+- **[IT Administrator Guide](./docs/ADMIN_GUIDE.md)** & **[Upgrade & Recovery](./docs/UPGRADE_AND_RECOVERY.md)**
 
 ---
 
-## Repositories & Versioning
+## Architecture & Component Repositories (`v0.1.0`)
 
-Infinibay coordinates its 7 component repositories through [`release-manifest.json`](./release-manifest.json) (SemVer compatibility ranges + exact locked git tags and commits) and [`scripts/release.sh`](./scripts/release.sh):
+Infinibay coordinates 7 open component repositories through [`release-manifest.json`](./release-manifest.json) and [`scripts/release.sh`](./scripts/release.sh):
 
-```bash
-# Clone the platform repo and fetch all pinned component tags for this release
-git clone https://github.com/Infinibay/Infinibay.git
-cd Infinibay
-./scripts/release.sh fetch
-./scripts/release.sh check
+| Repository | Role | `v0.1.0` Tag |
+| :--- | :--- | :--- |
+| [`Infinibay/Infinibay`](https://github.com/Infinibay/Infinibay) | Unified deployment (`infinibay-init.sh`), Docker Compose, HA & release manifest | `v0.1.0` |
+| [`Infinibay/hyperion`](https://github.com/Infinibay/hyperion) | Pure-Demantoid KVM Virtual Machine Monitor (VMM) | `v0.1.0` |
+| [`Infinibay/helios`](https://github.com/Infinibay/helios) | Multi-vendor shared Virtual GPU (Vulkan & CUDA over shared memory) | `v0.1.0` |
+| [`Infinibay/infinigpu`](https://github.com/Infinibay/infinigpu) | 60 FPS GPU streamer (`infinigpu-host`) & native Rust client (`infinigpu-client`) | `v0.1.0` |
+| [`Infinibay/frontend`](https://github.com/Infinibay/frontend) | Harbor Studio operator UI & `/workspace` employee portal (Next.js) | `v0.18.1` |
+| [`Infinibay/backend`](https://github.com/Infinibay/backend) | GraphQL API, Prisma/PostgreSQL 17, unattended OS wizards & audit log | `v0.27.0` |
+| [`Infinibay/core`](https://github.com/Infinibay/core) | Virtualization & networking orchestration engine (`@infinibay/core`) | `v0.7.2` |
+| [`Infinibay/agent`](https://github.com/Infinibay/agent) | Lightweight Rust guest agent (`infiniservice`) over HyperBus | `v0.4.3` |
 
-# Inspect component versions & compatibility ranges
-./scripts/release.sh status
+---
 
-# Bump a component repo (version file + commit + git tag + manifest update)
-./scripts/release.sh bump backend patch --push
+## License
 
-# Build a versioned, self-contained distribution tarball + SHA-256
-./scripts/release.sh pack 0.1.0
-
-# Tag the platform repo and publish assets to GitHub Releases
-./scripts/release.sh publish 0.1.0 --prerelease
-```
-
-- **Platform & Releases:** <https://github.com/Infinibay/Infinibay>
-- **Backend:** <https://github.com/Infinibay/backend>
-- **Core (`@infinibay/core`):** <https://github.com/Infinibay/core>
-- **Frontend (Harbor UI):** <https://github.com/Infinibay/frontend>
-- **Agent (`infiniservice`):** <https://github.com/Infinibay/agent>
-- **Helios (Virtual GPU / Vulkan / CUDA):** <https://github.com/Infinibay/helios>
-- **InfiniGPU & Infinibay Client:** <https://github.com/Infinibay/infinigpu>
-- **Hyperion (Pure-Demantoid KVM VMM):** <https://github.com/Infinibay/hyperion>
+Infinibay is dual-licensed:
+- **Open Source:** [GNU AGPL-3.0-or-later](./LICENSE) — free forever with unlimited desktops, seats, GPUs, and hosts.
+- **Commercial / OEM / White-Label:** Need proprietary non-AGPL rights, assisted rollout, or MSP/OEM redistribution? Visit [infinibay.net/pricing](https://www.infinibay.net/pricing) or reach out via [GitHub Discussions](https://github.com/Infinibay/Infinibay/discussions).
