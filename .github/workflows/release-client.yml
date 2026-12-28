@@ -94,10 +94,6 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libfontconfig1-dev libvulkan-dev
 
-      - name: Install cargo-deb
-        if: matrix.platform == 'linux'
-        uses: taiki-e/install-action@cargo-deb
-
       - name: Install appimagetool
         if: matrix.platform == 'linux'
         run: |
