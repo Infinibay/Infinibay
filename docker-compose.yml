@@ -1,0 +1,177 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: infinibay-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-infinibay}
+      POSTGRES_USER: ${DB_USER:-infinibay}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    volumes:
+      - infinibay_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-infinibay} -d ${DB_NAME:-infinibay}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  pg-backup:
+    image: postgres:17-alpine
+    container_name: infinibay-pg-backup
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${DB_USER:-infinibay}
+      PGDATABASE: ${DB_NAME:-infinibay}
+      PGPASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      BACKUP_RETENTION_DAYS: ${PG_BACKUP_RETENTION_DAYS:-14}
+      BACKUP_INTERVAL_SECONDS: ${PG_BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - infinibay_pgbackups:/backups
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /backups
+        while true; do
+          TS=$$(date -u +%Y%m%dT%H%M%SZ)
+          echo "[pg-backup] Creating /backups/infinibay-$${TS}.sql.gz..."
+          if pg_dump --no-owner --no-acl | gzip -9 > "/backups/infinibay-$${TS}.sql.gz.tmp"; then
+            mv "/backups/infinibay-$${TS}.sql.gz.tmp" "/backups/infinibay-$${TS}.sql.gz"
+            find /backups -name 'infinibay-*.sql.gz' -mtime +"$${BACKUP_RETENTION_DAYS}" -delete
+            echo "[pg-backup] Backup completed: infinibay-$${TS}.sql.gz"
+          else
+            rm -f "/backups/infinibay-$${TS}.sql.gz.tmp"
+            echo "[pg-backup] ERROR: pg_dump failed" >&2
+          fi
+          sleep "$${BACKUP_INTERVAL_SECONDS}"
+        done
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: prod
+    container_name: infinibay-backend
+    hostname: ${INFINIBAY_NODE_NAME:-infinibay-master}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN
+    # Allow AF_VSOCK (domain 40) for HyperBus HBus v1.0 guest agent bridge (port 4859)
+    security_opt:
+      - seccomp=./helios/packaging/docker/seccomp-helios-host.json
+    devices:
+      - /dev/kvm:/dev/kvm
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      INFINIBAY_CLUSTER_MODE: ${INFINIBAY_CLUSTER_MODE:-single}
+      INFINIBAY_NODE_ROLE: ${INFINIBAY_NODE_ROLE:-all-in-one}
+      INFINIBAY_NODE_NAME: ${INFINIBAY_NODE_NAME:-infinibay-master}
+      INFINIBAY_AGENT_PORT: ${INFINIBAY_AGENT_PORT:-9445}
+      DATABASE_URL: postgresql://${DB_USER:-infinibay}:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@postgres:5432/${DB_NAME:-infinibay}?schema=public
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      TOKENKEY: ${TOKENKEY:?TOKENKEY must be set in .env}
+      IDENTITY_SECRET_KEY: ${IDENTITY_SECRET_KEY:?IDENTITY_SECRET_KEY must be set in .env}
+      INFINIBAY_AGENT_HMAC_SECRET: ${INFINIBAY_AGENT_HMAC_SECRET:-${INFINISERVICE_HMAC_MASTER_SECRET:?INFINIBAY_AGENT_HMAC_SECRET must be set in .env}}
+      BCRYPT_ROUNDS: 10
+      RPC_URL: http://localhost:9090
+      APP_HOST: ${APP_HOST:-localhost}
+      GRAPHIC_HOST: ${GRAPHIC_HOST:-localhost}
+      INFINIBAY_BASE_DIR: /opt/infinibay
+      INFINIBAY_ISO_DIR: /opt/infinibay/iso
+      INFINIBAY_ISO_TEMP_DIR: /opt/infinibay/iso/temp
+      INFINIBAY_ISO_PERMANENT_DIR: /opt/infinibay/iso/permanent
+      INFINIBAY_WALLPAPERS_DIR: /opt/infinibay/wallpapers
+      INFINIBAY_CORE_DISK_DIR: ${INFINIBAY_CORE_DISK_DIR:-${INFINIZATION_DISK_DIR:-/var/lib/infinibay/disks}}
+      INFINIBAY_CORE_SOCKET_DIR: ${INFINIBAY_CORE_SOCKET_DIR:-${INFINIZATION_SOCKET_DIR:-/var/lib/infinibay/sockets}}
+      INFINIBAY_CORE_PID_DIR: ${INFINIBAY_CORE_PID_DIR:-${INFINIZATION_PID_DIR:-/var/lib/infinibay/pids}}
+      INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
+    volumes:
+      - infinibay_data:/opt/infinibay
+      - infinibay_core_data:/var/lib/infinibay
+      - ./agent/prebuilt:/usr/local/share/infinibay/agent:ro
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /opt/infinibay/iso/temp /opt/infinibay/iso/permanent /opt/infinibay/wallpapers /opt/infinibay/agent /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids && \
+        if [ -d /usr/local/share/infinibay/agent/binaries ]; then
+          cp -ru /usr/local/share/infinibay/agent/. /opt/infinibay/agent/ 2>/dev/null || cp -r /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
+          if [ -x /opt/infinibay/agent/binaries/linux/hyperbus-bridge ]; then
+            ln -sf /opt/infinibay/agent/binaries/linux/hyperbus-bridge /usr/local/bin/hyperbus-bridge
+          fi
+        fi && \
+        npx prisma migrate deploy && \
+        npm run start:prod
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:4000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: prod
+      args:
+        NEXT_PUBLIC_BACKEND_HOST: ${NEXT_PUBLIC_BACKEND_HOST:-}
+        NEXT_PUBLIC_GRAPHQL_API_URL: ${NEXT_PUBLIC_GRAPHQL_API_URL:-/graphql}
+    container_name: infinibay-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/auth/sign-in >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: infinibay-proxy
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    ports:
+      - "${PROXY_HTTP_PORT:-8080}:8080"
+      - "${PROXY_HTTPS_PORT:-8443}:443"
+    environment:
+      INFINIBAY_SITE_ADDRESS: ${INFINIBAY_SITE_ADDRESS:-:8080}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - infinibay_caddy_data:/data
+      - infinibay_caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  infinibay_pgdata:
+  infinibay_pgbackups:
+  infinibay_data:
+  infinibay_core_data:
+    name: ${INFINIBAY_CORE_VOLUME:-infinibay_core_data}
+  infinibay_caddy_data:
+  infinibay_caddy_config:

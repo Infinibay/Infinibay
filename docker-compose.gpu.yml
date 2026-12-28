@@ -1,0 +1,149 @@
+# Optional multi-vendor GPU override for InfiniGPU + Helios + Hyperion.
+# Vendor-agnostic base: works on NVIDIA, AMD (RADV/VCN), and Intel (ANV/QSV).
+# Host-specific devices (/dev/nvidia*, /dev/vhost-*, /dev/udmabuf) and NVIDIA
+# GLVND/EGL/Vulkan ICD mounts are generated automatically into
+# `docker-compose.gpu.local.yml` by `./scripts/generate-gpu-overlay.sh`
+# (invoked automatically by `./infinibay-init.sh --gpu` and `./dev.sh --gpu`).
+
+x-gpu-volumes: &gpu-volumes
+  - infinigpu_dbus:/run/infinigpu-dbus
+  - helios_shm:/dev/shm/helios
+  - helios_run:/run/helios
+  - hyperion_run:/run/hyperion
+  - hyperion_fb:/dev/shm/hyperion
+
+services:
+  backend:
+    cap_add:
+      # Allows QEMU/Hyperion to reset SCHED_OTHER if the backend Node process is placed in
+      # SCHED_IDLE by host daemons such as ananicy-cpp (node.rules -> BG_CPUIO).
+      - SYS_NICE
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - infinigpu_dbus:/run/infinigpu-dbus
+      - helios_shm:/dev/shm/helios
+      - helios_run:/run/helios
+      - hyperion_run:/run/hyperion
+      - hyperion_fb:/dev/shm/hyperion
+      - ./hyperion/build:/usr/local/lib/hyperion:ro
+      - ./helios/target/windows-guest-bundle:/opt/infinibay/helios-guest-win:ro
+    ports:
+      - "127.0.0.1:5900-5915:5900-5915"
+      - "127.0.0.1:6000-6015:6000-6015"
+      - "${INFINIGPU_BIND_IP:-0.0.0.0}:9443:9443"
+      - "127.0.0.1:9444:9444"
+      - "127.0.0.1:9454:9454"
+    environment:
+      INFINIGPU_ENABLED: "true"
+      # Hypervisor backend selection ("qemu" or "hyperion")
+      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-qemu}
+      INFINIBAY_HYPERION_BIN: /usr/local/lib/hyperion/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
+      # Helios out-of-process Vulkan 1.3 GPU paravirtualization (multi-vendor: NVIDIA/AMD/Intel)
+      INFINIGPU_HELIOS_ENABLED: ${INFINIGPU_HELIOS_ENABLED:-true}
+      HELIOS_SHM_DIR: /dev/shm/helios
+      # "auto" scales per-VM ivshmem BAR2 cleanly by VM RAM (2048M >= 16GiB, 1024M >= 8GiB, 512M >= 4GiB, 256M < 4GiB);
+      # set an explicit power-of-two MiB (64..4096) in .env to override globally.
+      HELIOS_SHM_SIZE_MB: ${HELIOS_SHM_SIZE_MB:-auto}
+      HELIOS_HOST_HTTP_URL: http://127.0.0.1:9454
+      HELIOS_SECRET: ${TOKENKEY}
+      # Zero-timer QEMU -display dbus,gl=on DMA-BUF capture (bypasses VNC 30ms timer)
+      INFINIGPU_DBUS_DISPLAY: "true"
+      INFINIGPU_DBUS_DIR: /run/infinigpu-dbus
+      INFINIGPU_HOST_DBUS_DIR: /run/infinigpu-dbus
+      # Inside Docker, ports 5900-5915 (SPICE audio) and 6000-6015 (VNC/RFB) are published
+      # strictly to 127.0.0.1 on the host; QEMU binds 0.0.0.0 inside the container netns.
+      INFINIGPU_SPICE_BIND_ADDR: "0.0.0.0"
+      INFINIGPU_VNC_BIND_ADDR: "0.0.0.0"
+      # Enable VirGL Vulkan Venus + blob resources (requires /usr/libexec/virgl_render_server).
+      INFINIGPU_VENUS_ENABLED: "true"
+      INFINIGPU_VENUS_HOSTMEM_MB: "4096"
+      INFINIGPU_DRI_DIR: /dev/dri
+      INFINIGPU_HOST_HTTP_URL: http://127.0.0.1:9444
+      INFINIGPU_HOST_ADDR: 127.0.0.1:9443
+
+  infinigpu-host:
+    build:
+      context: ./infinigpu
+      dockerfile: Dockerfile.host
+    image: infinibay-infinigpu-host:latest
+    container_name: infinibay-infinigpu-host
+    # Share backend's isolated PID & network namespaces (NOT the host's) so:
+    # - QEMU's `-display dbus` P2P RegisterListener (SO_PEERCRED) succeeds without pid: host.
+    # - VMs on backend bridges (e.g. 10.10.1.1) can reach infinigpu-smi (:9444) and RPC (:9443)
+    #   directly on their default gateway without exposing :9444 to the LAN.
+    pid: "service:backend"
+    network_mode: "service:backend"
+    depends_on:
+      backend:
+        condition: service_started
+    devices:
+      - /dev/dri:/dev/dri
+    volumes: *gpu-volumes
+    environment:
+      INFINIGPU_SECRET: ${TOKENKEY}
+      INFINIGPU_HOST_DBUS_DIR: /run/infinigpu-dbus
+      HELIOS_PRESENT_SOCK: /run/helios/present.sock
+      RUST_LOG: ${INFINIGPU_RUST_LOG:-info,infinigpu_host::dbus_bridge=debug,zbus=warn,tracing=warn}
+    restart: unless-stopped
+
+  helios-host:
+    build:
+      context: ./helios
+      dockerfile: Dockerfile.host
+    image: infinibay-helios-host:latest
+    container_name: infinibay-helios-host
+    # Share backend's isolated PID & network namespaces (NOT the host's) so:
+    # - Control API (:9454) stays loopback-only between backend and helios-host.
+    # - SO_PEERCRED on /run/helios/present.sock succeeds with infinigpu-host without pid: host.
+    pid: "service:backend"
+    network_mode: "service:backend"
+    # Minimal seccomp profile permitting AF_VSOCK (domain 40) for guest overflow / Windows WOW64
+    # while blocking mount/module/ptrace/bpf/kexec syscalls (no privileged: true).
+    security_opt:
+      - seccomp=./helios/packaging/docker/seccomp-helios-host.json
+    depends_on:
+      backend:
+        condition: service_started
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - helios_shm:/dev/shm/helios
+      - helios_run:/run/helios
+      - helios_cache:/var/cache/helios
+    environment:
+      HELIOS_SECRET: ${TOKENKEY}
+      HELIOS_AUTH_SECRET: ${TOKENKEY}
+      # Published strictly to 127.0.0.1:9454 on host via backend.ports (matches infinigpu-host :9444);
+      # bind 0.0.0.0 inside the container netns so Docker's loopback port-forward reaches it.
+      HELIOS_CONTROL_BIND: "0.0.0.0:9454"
+      HELIOS_TCP_BIND: ${HELIOS_TCP_BIND:-127.0.0.1:9456}
+      HELIOS_VSOCK_PORT: ${HELIOS_VSOCK_PORT:-9455}
+      HELIOS_REQUIRE_TLS: ${HELIOS_REQUIRE_TLS:-false}
+      HELIOS_SHM_DIR: /dev/shm/helios
+      HELIOS_PRESENT_SOCK: /run/helios/present.sock
+      HELIOS_PIPELINE_CACHE_DIR: /var/cache/helios
+      HELIOS_SANDBOX_MODE: ${HELIOS_SANDBOX_MODE:-in-process}
+      RUST_LOG: ${HELIOS_RUST_LOG:-info}
+    restart: unless-stopped
+
+volumes:
+  infinigpu_dbus:
+  helios_shm:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      # tmpfs allocates RAM lazily per touched 32 MiB slab; 8g cap comfortably hosts multiple 1 GiB GPU VMs.
+      o: "size=${HELIOS_SHM_TMPFS_SIZE:-8g},mode=0750"
+  helios_run:
+  helios_cache:
+  hyperion_run:
+  hyperion_fb:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${HYPERION_FB_TMPFS_SIZE:-1g},mode=0750"

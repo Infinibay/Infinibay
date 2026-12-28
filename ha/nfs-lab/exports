@@ -1,0 +1,8 @@
+# NFSv4.2 export for the Infinibay Local HA Simulation Lab
+# Export root uses fsid=0 so clients mount via NFSv4.2 with POSIX/O_EXLOCK file locking.
+/exports *(rw,sync,no_subtree_check,no_root_squash,fsid=0)
+/exports/disks *(rw,sync,no_subtree_check,no_root_squash)
+/exports/iso *(rw,sync,no_subtree_check,no_root_squash)
+/exports/ca *(rw,sync,no_subtree_check,no_root_squash)
+/exports/caddy *(rw,sync,no_subtree_check,no_root_squash)
+/exports/backups *(rw,sync,no_subtree_check,no_root_squash)

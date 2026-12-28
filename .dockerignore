@@ -1,0 +1,12 @@
+.git
+**/.git
+**/node_modules
+**/target
+hyperion/images
+frontend
+gtm
+helios
+infinigpu
+installer
+docs
+ha

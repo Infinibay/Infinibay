@@ -1,0 +1,39 @@
+global_defs {
+    router_id ${KEEPALIVED_NODE_NAME}
+    enable_script_security
+    script_user root
+}
+
+vrrp_script chk_control_plane {
+    script "/etc/keepalived/check_control_plane.sh"
+    interval 3
+    timeout 2
+    fall 3
+    rise 2
+}
+
+vrrp_instance INFINIBAY_VIP {
+    # Always BACKUP + nopreempt so Keepalived honors nopreempt on all nodes;
+    # initial election is determined by priority (e.g. 110 vs 100).
+    state BACKUP
+    interface ${KEEPALIVED_INTERFACE}
+    virtual_router_id ${KEEPALIVED_ROUTER_ID}
+    priority ${KEEPALIVED_PRIORITY}
+    advert_int 1
+    nopreempt
+
+    authentication {
+        auth_type PASS
+        auth_pass ${KEEPALIVED_AUTH_PASS}
+    }
+${KEEPALIVED_UNICAST_BLOCK}
+    virtual_ipaddress {
+        ${KEEPALIVED_VIP}/${KEEPALIVED_VIP_CIDR}
+    }
+
+    track_script {
+        chk_control_plane
+    }
+
+    notify /etc/keepalived/notify.sh
+}

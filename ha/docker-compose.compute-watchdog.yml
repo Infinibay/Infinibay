@@ -1,0 +1,13 @@
+# Optional hardware/softdog Linux watchdog mount for hyperconverged HA nodes
+# (Control Plane + Compute Agent running `compute-agent` service).
+#
+# Usage:
+#   docker compose --profile compute -f docker-compose.yml -f docker-compose.ha.yml -f ha/docker-compose.compute-watchdog.yml up -d
+
+services:
+  compute-agent:
+    profiles: ["compute"]
+    devices:
+      - ${INFINIBAY_WATCHDOG_DEVICE:-/dev/watchdog}:/dev/watchdog
+    environment:
+      INFINIBAY_WATCHDOG_DEVICE: /dev/watchdog

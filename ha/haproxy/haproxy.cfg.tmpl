@@ -1,0 +1,34 @@
+global
+    maxconn 200
+    log stdout format raw local0
+
+defaults
+    log global
+    mode tcp
+    retries 2
+    timeout client 30m
+    timeout connect 4s
+    timeout server 30m
+    timeout check 5s
+
+listen stats
+    mode http
+    bind *:7000
+    stats enable
+    stats uri /
+
+listen postgres-primary
+    bind *:5432
+    option httpchk
+    http-check send meth OPTIONS uri /primary
+    http-check expect status 200
+    default-server inter 3s fastinter 1s downinter 5s fall 3 rise 2 on-marked-down shutdown-sessions
+__PATRONI_PRIMARY_SERVERS__
+
+listen postgres-replica
+    bind *:5433
+    option httpchk
+    http-check send meth OPTIONS uri /replica
+    http-check expect status 200
+    default-server inter 3s fastinter 1s downinter 5s fall 3 rise 2 on-marked-down shutdown-sessions
+__PATRONI_REPLICA_SERVERS__

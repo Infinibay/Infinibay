@@ -1,0 +1,36 @@
+# Sub-repositories (managed independently via release-manifest.json & scripts/release.sh)
+/agent/
+/backend/
+/core/
+/frontend/
+/helios/
+/hyperion/
+/infinigpu/
+/installer/
+/frontend-prototype/
+
+# Local secrets & generated runtime files
+.env
+.env.local
+.env.*.local
+infinibay-deploy/.env
+docker-compose.gpu.local.yml
+infinigpu/runtime/
+
+# Release tarballs & checksums
+infinibay-*.tar.gz
+infinibay-*.tar.gz.sha256
+/releases/
+
+# Internal GTM, specs, and local workspace / agent tooling
+/gtm/
+/docs/specs/
+/.agents/
+/.claude/
+/.ken/
+.mcp.json
+AGENTS.md
+CLAUDE.md
+VP_VULKANINFO_*.json
+*.log
+.DS_Store

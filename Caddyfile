@@ -1,0 +1,24 @@
+# Infinibay Reverse Proxy (Caddy)
+# Local / LAN default: listens on :8080 (HTTP).
+# Production HTTPS: set INFINIBAY_SITE_ADDRESS=infinibay.yourcompany.com in .env
+# and map ports 80:80 and 443:443 — Caddy will provision Let's Encrypt TLS automatically.
+
+{$INFINIBAY_SITE_ADDRESS::8080} {
+	encode zstd gzip
+
+	# Backend API, GraphQL, WebSockets, uploads, InfiniGPU, Helios guest bundles, and first-boot script endpoints
+	@backend {
+		path /graphql /graphql/* /socket.io /socket.io/* /api/* /screenshots/* /health /isoUpload /infinigpu* /helios/* /infiniservice/* /wallpapers/* /scripts/*/content
+	}
+	handle @backend {
+		reverse_proxy {$INFINIBAY_BACKEND_UPSTREAM:backend:4000} {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# Next.js Frontend
+	handle {
+		reverse_proxy {$INFINIBAY_FRONTEND_UPSTREAM:frontend:3000}
+	}
+}

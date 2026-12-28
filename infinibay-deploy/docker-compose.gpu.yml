@@ -1,0 +1,15 @@
+# Optional GPU override for InfiniGPU / hardware-accelerated VM sharing.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#   (or ./infinibay-setup.sh --gpu)
+
+services:
+  backend:
+    devices:
+      - /dev/dri:/dev/dri
+    ports:
+      - "127.0.0.1:6000-6015:6000-6015"
+    environment:
+      INFINIGPU_ENABLED: "true"
+      INFINIGPU_DRI_DIR: /dev/dri
+    restart: unless-stopped

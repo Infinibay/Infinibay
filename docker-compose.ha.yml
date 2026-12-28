@@ -1,0 +1,270 @@
+# Control Plane HA override for Infinibay (Phase 1 — Warm HA)
+# Composes on top of docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.ha.yml up -d
+#
+# Replaces single-node `postgres` with:
+#   - etcd (3-node quorum DCS)
+#   - Patroni + PostgreSQL 17 (automated streaming replication & failover)
+#   - HAProxy (:5432 -> current Patroni primary, :5433 -> replicas)
+#   - Keepalived (VRRP floating VIP for active-passive Control Plane)
+#   - Shared storage mounts for ClusterCA, Caddy TLS certs, ISOs, disks, and pg-backup
+#   - Isolated `backend` (INFINIBAY_NODE_ROLE=control-plane, no /dev/kvm or QEMU)
+#   - Optional `compute-agent` service (profile: compute) for hyperconverged nodes
+
+services:
+  # Disable standalone postgres in HA mode (replaced by patroni + haproxy)
+  postgres:
+    profiles: ["single-node-only"]
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: infinibay-etcd
+    environment:
+      ETCD_NAME: ${ETCD_NAME:-${INFINIBAY_NODE_NAME:-node-1}}
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://${NODE_IP:?NODE_IP must be set in .env}:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://${NODE_IP:?NODE_IP must be set in .env}:2379
+      ETCD_INITIAL_CLUSTER: ${ETCD_INITIAL_CLUSTER:?ETCD_INITIAL_CLUSTER must be set in .env}
+      ETCD_INITIAL_CLUSTER_TOKEN: ${ETCD_CLUSTER_TOKEN:?ETCD_CLUSTER_TOKEN must be set in .env}
+      ETCD_INITIAL_CLUSTER_STATE: ${ETCD_INITIAL_CLUSTER_STATE:-new}
+      ETCD_ENABLE_V2: "false"
+    ports:
+      - "${NODE_IP:?NODE_IP must be set in .env}:2379:2379"
+      - "${NODE_IP:?NODE_IP must be set in .env}:2380:2380"
+    volumes:
+      - infinibay_etcd_data:/etcd-data
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  patroni:
+    build:
+      context: ./ha/patroni
+      dockerfile: Dockerfile
+    image: infinibay-patroni:17
+    container_name: infinibay-patroni
+    depends_on:
+      etcd:
+        condition: service_healthy
+    environment:
+      PATRONI_SCOPE: ${PATRONI_SCOPE:-infinibay-pg}
+      PATRONI_NAME: ${INFINIBAY_NODE_NAME:-node-1}
+      PATRONI_CONNECT_ADDRESS: ${NODE_IP:?NODE_IP must be set in .env}
+      PATRONI_ETCD3_HOSTS: ${PATRONI_ETCD3_HOSTS:-etcd:2379}
+      PATRONI_SUPERUSER_PASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?PATRONI_SUPERUSER_PASSWORD must be set in .env}
+      PATRONI_REPLICATION_PASSWORD: ${PATRONI_REPLICATION_PASSWORD:?PATRONI_REPLICATION_PASSWORD must be set in .env}
+      PATRONI_RESTAPI_USER: ${PATRONI_RESTAPI_USER:-patroni}
+      PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?PATRONI_RESTAPI_PASSWORD must be set in .env}
+      DB_USER: ${DB_USER:-infinibay}
+      DB_NAME: ${DB_NAME:-infinibay}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    ports:
+      - "${NODE_IP:?NODE_IP must be set in .env}:5432:5432"
+      - "${NODE_IP:?NODE_IP must be set in .env}:8008:8008"
+    volumes:
+      - infinibay_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8008/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 25s
+    restart: unless-stopped
+
+  haproxy:
+    image: haproxy:3.0-alpine
+    container_name: infinibay-haproxy
+    depends_on:
+      patroni:
+        condition: service_healthy
+    environment:
+      PATRONI_NODES: ${PATRONI_NODES:-patroni}
+      PATRONI_PG_PORT: "5432"
+      PATRONI_API_PORT: "8008"
+    volumes:
+      - ./ha/haproxy/haproxy.cfg.tmpl:/usr/local/etc/haproxy/haproxy.cfg.tmpl:ro
+      - ./ha/haproxy/entrypoint.sh:/usr/local/bin/haproxy-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/haproxy-entrypoint.sh"]
+    ports:
+      - "127.0.0.1:${HAPROXY_PG_PORT:-5532}:5432"
+      - "127.0.0.1:${HAPROXY_PG_REPLICA_PORT:-5533}:5433"
+      - "127.0.0.1:${HAPROXY_STATS_PORT:-7000}:7000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:7000/;csv' | grep -q '^postgres-primary,BACKEND,.*UP' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+
+  keepalived:
+    build:
+      context: ./ha/keepalived
+      dockerfile: Dockerfile
+    image: infinibay-keepalived:latest
+    container_name: infinibay-keepalived
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    environment:
+      KEEPALIVED_NODE_NAME: ${INFINIBAY_NODE_NAME:-node-1}
+      KEEPALIVED_PRIORITY: ${KEEPALIVED_PRIORITY:-100}
+      KEEPALIVED_INTERFACE: ${KEEPALIVED_INTERFACE:?KEEPALIVED_INTERFACE must be set in .env}
+      KEEPALIVED_VIP: ${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}
+      KEEPALIVED_VIP_CIDR: ${KEEPALIVED_VIP_CIDR:-24}
+      KEEPALIVED_ROUTER_ID: ${KEEPALIVED_ROUTER_ID:-51}
+      KEEPALIVED_AUTH_PASS: ${KEEPALIVED_AUTH_PASS:?KEEPALIVED_AUTH_PASS must be set in .env}
+      KEEPALIVED_UNICAST_PEERS: ${KEEPALIVED_UNICAST_PEERS:-}
+      KEEPALIVED_UNICAST_SRC_IP: ${NODE_IP:-}
+      KEEPALIVED_CHECK_URL: http://127.0.0.1:${BACKEND_PORT:-4000}/health
+      KEEPALIVED_CADDY_CHECK_URL: http://127.0.0.1:${PROXY_HTTP_PORT:-8080}/health
+    volumes:
+      - infinibay_keepalived_state:/run/keepalived
+    restart: unless-stopped
+
+  pg-backup:
+    depends_on: !reset
+      haproxy:
+        condition: service_healthy
+    environment:
+      PGHOST: haproxy
+      INFINIBAY_NODE_NAME: ${INFINIBAY_NODE_NAME:-node-1}
+      LOCAL_PATRONI_URL: http://patroni:8008
+    volumes: !reset
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/backups:/backups
+    # Only the node hosting the Patroni primary takes backups (prevents dual-node
+    # write collisions on shared NFSv4 storage); temp filenames also include hostname.
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /backups
+        while true; do
+          if wget -qO- "$${LOCAL_PATRONI_URL}/primary" >/dev/null 2>&1; then
+            TS=$$(date -u +%Y%m%dT%H%M%SZ)
+            TMP="/backups/infinibay-$${TS}-$${INFINIBAY_NODE_NAME}.sql.gz.tmp"
+            OUT="/backups/infinibay-$${TS}.sql.gz"
+            echo "[pg-backup:$${INFINIBAY_NODE_NAME}] Creating $${OUT}..."
+            if pg_dump --no-owner --no-acl | gzip -9 > "$${TMP}"; then
+              mv "$${TMP}" "$${OUT}"
+              find /backups -name 'infinibay-*.sql.gz' -mtime +"$${BACKUP_RETENTION_DAYS}" -delete
+              echo "[pg-backup:$${INFINIBAY_NODE_NAME}] Backup completed: $${OUT}"
+            else
+              rm -f "$${TMP}"
+              echo "[pg-backup:$${INFINIBAY_NODE_NAME}] ERROR: pg_dump failed" >&2
+            fi
+          else
+            echo "[pg-backup:$${INFINIBAY_NODE_NAME}] Standby node — skipping pg_dump (primary handles backup)."
+          fi
+          sleep "$${BACKUP_INTERVAL_SECONDS}"
+        done
+
+  backend:
+    depends_on: !reset
+      haproxy:
+        condition: service_healthy
+    # Control plane backend is isolated from KVM/QEMU; compute runs in compute-agent
+    cap_add: !reset []
+    devices: !reset []
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+      - "${INFINIBAY_CLUSTER_PORT:-4433}:4433"
+    environment:
+      INFINIBAY_CLUSTER_MODE: ha
+      INFINIBAY_NODE_ROLE: control-plane
+      INFINIBAY_NODE_NAME: ${INFINIBAY_NODE_NAME:-node-1}
+      INFINIBAY_VIP: ${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}
+      INFINIBAY_CONTROL_PLANE_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+      INFINIBAY_CLUSTER_MTLS: "1"
+      INFINIBAY_CLUSTER_PORT: ${INFINIBAY_CLUSTER_PORT:-4433}
+      INFINIBAY_CLUSTER_CA_DIR: /opt/infinibay/ca
+      INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      INFINIBAY_AGENT_PORT: ${INFINIBAY_AGENT_PORT:-9445}
+      INFINIBAY_PATRONI_URL: ${INFINIBAY_PATRONI_URL:-http://patroni:8008}
+      INFINIBAY_PATRONI_URLS: ${INFINIBAY_PATRONI_URLS:-http://patroni:8008}
+      PATRONI_RESTAPI_USER: ${PATRONI_RESTAPI_USER:-patroni}
+      PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?PATRONI_RESTAPI_PASSWORD must be set in .env}
+      INFINIBAY_ETCD_ENDPOINTS: ${INFINIBAY_ETCD_ENDPOINTS:-http://etcd:2379}
+      INFINIBAY_STORAGE_PROVIDER: shared-mount
+      INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+      KEEPALIVED_STATE_FILE: /run/keepalived/state.json
+      DATABASE_URL: postgresql://${DB_USER:-infinibay}:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@haproxy:5432/${DB_NAME:-infinibay}?schema=public
+    volumes: !reset
+      - infinibay_data:/opt/infinibay
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/ca:/opt/infinibay/ca
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/iso:/opt/infinibay/iso
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/wallpapers:/opt/infinibay/wallpapers
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/disks:/var/lib/infinibay/disks
+      - infinibay_keepalived_state:/run/keepalived:ro
+
+  # Note on ACME / TLS in HA mode:
+  # Caddy shares /data on NFSv4.2 so certificates issued by the VIP holder are available
+  # on standby failover. For Let's Encrypt HTTP-01, map port 80:80 and 443:443 on the VIP,
+  # or use DNS-01 / internal TLS so standby nodes do not attempt HTTP-01 without the VIP.
+  caddy:
+    volumes: !reset
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/caddy:/data
+      - infinibay_caddy_config:/config
+
+  # Dedicated local Compute Agent for hyperconverged Control Plane + Compute nodes.
+  # Enable with: docker compose --profile compute -f docker-compose.yml -f docker-compose.ha.yml up -d
+  compute-agent:
+    profiles: ["compute"]
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: prod
+    container_name: infinibay-compute-agent
+    hostname: ${INFINIBAY_NODE_NAME:-node-1}-compute
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN
+    devices:
+      - /dev/kvm:/dev/kvm
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${INFINIBAY_AGENT_PORT:-9445}:${INFINIBAY_AGENT_PORT:-9445}"
+    environment:
+      NODE_ENV: production
+      INFINIBAY_CLUSTER_MODE: ha
+      INFINIBAY_NODE_ROLE: compute
+      INFINIBAY_NODE_NAME: ${INFINIBAY_COMPUTE_NAME:-${INFINIBAY_NODE_NAME:-node-1}}
+      NODE_ADDRESS: ${NODE_IP:?NODE_IP must be set in .env}
+      MASTER_URL: http://${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}:${BACKEND_PORT:-4000}
+      MASTER_CLUSTER_URL: https://${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}:${INFINIBAY_CLUSTER_PORT:-4433}
+      INFINIBAY_MASTER_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+      INFINIBAY_CLUSTER_MTLS: "1"
+      INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      INFINIBAY_AGENT_PORT: ${INFINIBAY_AGENT_PORT:-9445}
+      HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-10000}
+      INFINIBAY_SELF_FENCE_MS: ${INFINIBAY_SELF_FENCE_MS:-30000}
+      INFINIBAY_WATCHDOG_DEVICE: ${INFINIBAY_WATCHDOG_DEVICE:-}
+      INFINIBAY_STORAGE_PROVIDER: shared-mount
+      INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+      INFINIBAY_CORE_DISK_DIR: ${INFINIBAY_CORE_DISK_DIR:-${INFINIZATION_DISK_DIR:-/var/lib/infinibay/disks}}
+      INFINIBAY_CORE_SOCKET_DIR: ${INFINIBAY_CORE_SOCKET_DIR:-${INFINIZATION_SOCKET_DIR:-/var/lib/infinibay/sockets}}
+      INFINIBAY_CORE_PID_DIR: ${INFINIBAY_CORE_PID_DIR:-${INFINIZATION_PID_DIR:-/var/lib/infinibay/pids}}
+      INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
+      INFINIBAY_CERT_DIR: /opt/infinibay/certs
+    volumes:
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/disks:/var/lib/infinibay/disks
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/iso:/opt/infinibay/iso:ro
+      - infinibay_agent_certs:/opt/infinibay/certs
+      - infinibay_core_data:/var/lib/infinibay
+    command: ["sh", "-c", "mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids /opt/infinibay/certs && exec node dist/agent/heartbeat-agent.js"]
+    restart: unless-stopped
+
+volumes:
+  infinibay_etcd_data:
+  infinibay_keepalived_state:
+  infinibay_agent_certs:

@@ -1,0 +1,269 @@
+name: Release Infinibay Client
+
+on:
+  push:
+    tags:
+      - 'client-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g. client-v0.1.0). Leave empty for a dry-run build without publishing a GitHub Release.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-14
+            platform: macos
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch pinned component tags from release-manifest.json
+        run: ./scripts/release.sh fetch
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: infinigpu
+
+      # --- Linux (ubuntu-24.04): .deb + .AppImage ---
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake nasm file curl \
+            libasound2-dev libusb-1.0-0-dev \
+            libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libvulkan-dev
+
+      - name: Install cargo-deb
+        if: matrix.platform == 'linux'
+        uses: taiki-e/install-action@cargo-deb
+
+      - name: Install appimagetool
+        if: matrix.platform == 'linux'
+        run: |
+          curl -fsSL -o /tmp/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+
+      - name: Build Linux .deb and .AppImage
+        if: matrix.platform == 'linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: ./infinigpu/scripts/build-packages.sh deb appimage
+
+      # --- Windows (windows-latest): .exe + Inno Setup installer ---
+      - name: Ensure Windows build tools (Inno Setup, NASM)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if (Test-Path "C:\Program Files\NASM") {
+              echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Build Windows binary
+        if: matrix.platform == 'windows'
+        run: cargo build --release --manifest-path infinigpu/Cargo.toml -p infinigpu-client
+
+      - name: Azure login (for Trusted Signing)
+        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Sign Windows binary (Azure Trusted Signing)
+        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@v0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\infinigpu\target\release
+          files-folder-filter: infinigpu-client.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Build Windows Inno Setup installer
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: ./infinigpu/scripts/build-packages.sh --skip-build exe
+
+      - name: Sign Windows installer (Azure Trusted Signing)
+        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@v0
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          files-folder: ${{ github.workspace }}\infinigpu\dist
+          files-folder-filter: '*.exe'
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # --- macOS (macos-14): universal (aarch64 + x86_64) .dmg ---
+      - name: Build macOS universal .dmg
+        if: matrix.platform == 'macos'
+        run: ./infinigpu/scripts/build-packages.sh --universal dmg
+
+      - name: Sign and notarize macOS .dmg
+        if: matrix.platform == 'macos' && secrets.APPLE_DEVELOPER_CERT_P12 != ''
+        env:
+          APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+          APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/infinigpu-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="${RUNNER_TEMP}/developer-cert.p12"
+          cleanup() {
+            rm -f "$CERT_PATH"
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo "$APPLE_DEVELOPER_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_DEVELOPER_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          DMG_PATH="$(ls infinigpu/dist/*.dmg | head -n 1)"
+          MOUNT_DIR="$(mktemp -d)"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true; rm -rf "$MOUNT_DIR" "$STAGE_DIR"; cleanup' EXIT
+
+          hdiutil attach "$DMG_PATH" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+          ditto "${MOUNT_DIR}/Infinibay Client.app" "${STAGE_DIR}/Infinibay Client.app"
+          hdiutil detach "$MOUNT_DIR" -quiet
+
+          codesign --deep --force --options runtime --timestamp \
+            --keychain "$KEYCHAIN_PATH" \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            "${STAGE_DIR}/Infinibay Client.app"
+          codesign --verify --deep --strict "${STAGE_DIR}/Infinibay Client.app"
+
+          ln -s /Applications "${STAGE_DIR}/Applications"
+          VOL_NAME="$(basename "$DMG_PATH" .dmg)"
+          hdiutil create -volname "$VOL_NAME" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
+
+          codesign --force --timestamp \
+            --keychain "$KEYCHAIN_PATH" \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            "$DMG_PATH"
+
+          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+            xcrun notarytool submit "$DMG_PATH" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple "$DMG_PATH"
+          fi
+
+      - name: Upload built packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinibay-client-${{ matrix.platform }}
+          path: |
+            infinigpu/dist/*
+            !infinigpu/dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/client-v') || inputs.tag != ''
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: infinigpu/dist
+          pattern: infinibay-client-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd infinigpu/dist
+          rm -f SHA256SUMS SHA256SUMS.minisig
+          sha256sum * > SHA256SUMS
+          ls -lh
+          cat SHA256SUMS
+
+      - name: Sign SHA256SUMS with Minisign
+        if: secrets.MINISIGN_KEY != ''
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          KEY_FILE="${RUNNER_TEMP}/minisign.key"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$MINISIGN_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          if [[ -n "${MINISIGN_PASSWORD:-}" ]]; then
+            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -Sm infinigpu/dist/SHA256SUMS -s "$KEY_FILE"
+          else
+            minisign -Sm infinigpu/dist/SHA256SUMS -s "$KEY_FILE" -W
+          fi
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          name: Infinibay Client ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: infinigpu/dist/*

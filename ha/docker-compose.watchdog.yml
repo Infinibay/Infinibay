@@ -1,0 +1,13 @@
+# Optional hardware/softdog Linux watchdog mount for Compute Agent fencing.
+# Ensures the host reboots if the compute agent hangs/freezes for >30s, preventing
+# QCOW2 split-brain corruption on shared NFSv4 storage.
+#
+# Usage:
+#   docker compose -f docker-compose.compute.yml -f ha/docker-compose.watchdog.yml up -d
+
+services:
+  backend:
+    devices:
+      - ${INFINIBAY_WATCHDOG_DEVICE:-/dev/watchdog}:/dev/watchdog
+    environment:
+      INFINIBAY_WATCHDOG_DEVICE: /dev/watchdog

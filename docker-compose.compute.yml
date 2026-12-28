@@ -1,0 +1,61 @@
+# Dedicated Compute-Only Node stack for Infinibay HA / Multi-Node.
+# Runs ONLY the isolated Compute Agent (QEMU/KVM + mTLS verb server on port 9445).
+# Does NOT run PostgreSQL, Caddy, Frontend, or the Control Plane backend.
+#
+# Service is named `backend` so it composes directly with `docker-compose.gpu.yml`:
+#   docker compose -f docker-compose.compute.yml up -d
+#   docker compose -f docker-compose.compute.yml -f docker-compose.gpu.yml up -d
+#   docker compose -f docker-compose.compute.yml -f ha/docker-compose.watchdog.yml up -d
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: prod
+    image: ${INFINIBAY_BACKEND_IMAGE:-infinibay-backend:latest}
+    container_name: infinibay-compute-agent
+    hostname: ${INFINIBAY_NODE_NAME:-infinibay-compute}
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_ADMIN
+    devices:
+      - /dev/kvm:/dev/kvm
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "${INFINIBAY_AGENT_PORT:-9445}:${INFINIBAY_AGENT_PORT:-9445}"
+    environment:
+      NODE_ENV: production
+      INFINIBAY_CLUSTER_MODE: ha
+      INFINIBAY_NODE_ROLE: compute
+      INFINIBAY_NODE_NAME: ${INFINIBAY_NODE_NAME:-infinibay-compute}
+      NODE_ADDRESS: ${NODE_ADDRESS:?NODE_ADDRESS must be set in .env}
+      MASTER_URL: ${MASTER_URL:-http://${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}:${BACKEND_PORT:-4000}}
+      MASTER_CLUSTER_URL: ${MASTER_CLUSTER_URL:-https://${INFINIBAY_VIP:?INFINIBAY_VIP must be set in .env}:${INFINIBAY_CLUSTER_PORT:-4433}}
+      INFINIBAY_MASTER_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+      INFINIBAY_CLUSTER_MTLS: ${INFINIBAY_CLUSTER_MTLS:-1}
+      INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      INFINIBAY_AGENT_PORT: ${INFINIBAY_AGENT_PORT:-9445}
+      HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-10000}
+      INFINIBAY_SELF_FENCE_MS: ${INFINIBAY_SELF_FENCE_MS:-30000}
+      INFINIBAY_WATCHDOG_DEVICE: ${INFINIBAY_WATCHDOG_DEVICE:-}
+      INFINIBAY_STORAGE_PROVIDER: ${INFINIBAY_STORAGE_PROVIDER:-shared-mount}
+      INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+      INFINIBAY_CORE_DISK_DIR: ${INFINIBAY_CORE_DISK_DIR:-${INFINIZATION_DISK_DIR:-/var/lib/infinibay/disks}}
+      INFINIBAY_CORE_SOCKET_DIR: ${INFINIBAY_CORE_SOCKET_DIR:-${INFINIZATION_SOCKET_DIR:-/var/lib/infinibay/sockets}}
+      INFINIBAY_CORE_PID_DIR: ${INFINIBAY_CORE_PID_DIR:-${INFINIZATION_PID_DIR:-/var/lib/infinibay/pids}}
+      INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
+      INFINIBAY_CERT_DIR: /opt/infinibay/certs
+      INFINIBAY_ISO_DIR: /opt/infinibay/iso
+    volumes:
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/disks:/var/lib/infinibay/disks
+      - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/iso:/opt/infinibay/iso:ro
+      - infinibay_agent_certs:/opt/infinibay/certs
+      - infinibay_core_runtime:/var/lib/infinibay/runtime
+    command: ["sh", "-c", "mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids /opt/infinibay/certs && exec node dist/agent/heartbeat-agent.js"]
+    restart: unless-stopped
+
+volumes:
+  infinibay_agent_certs:
+  infinibay_core_runtime:

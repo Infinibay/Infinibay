@@ -1,0 +1,37 @@
+# Lightweight Quorum Witness node (etcd-only, ~512 MB RAM / 1 vCPU).
+# Used for 2-server + 1-witness HA topologies so etcd maintains 3-member Raft quorum.
+#
+# Usage:
+#   ./infinibay-init.sh --ha --join <VIP> --role witness --token <TOKEN>
+#   docker compose -f ha/docker-compose.witness.yml up -d
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: infinibay-etcd-witness
+    environment:
+      ETCD_NAME: ${ETCD_NAME:-${INFINIBAY_NODE_NAME:-witness-1}}
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://${NODE_IP:?NODE_IP must be set in .env}:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://${NODE_IP:?NODE_IP must be set in .env}:2379
+      ETCD_INITIAL_CLUSTER: ${ETCD_INITIAL_CLUSTER:?ETCD_INITIAL_CLUSTER must be set in .env}
+      ETCD_INITIAL_CLUSTER_TOKEN: ${ETCD_CLUSTER_TOKEN:?ETCD_CLUSTER_TOKEN must be set in .env}
+      ETCD_INITIAL_CLUSTER_STATE: ${ETCD_INITIAL_CLUSTER_STATE:-existing}
+      ETCD_ENABLE_V2: "false"
+    ports:
+      - "${NODE_IP:?NODE_IP must be set in .env}:2379:2379"
+      - "${NODE_IP:?NODE_IP must be set in .env}:2380:2380"
+    volumes:
+      - infinibay_etcd_witness_data:/etcd-data
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  infinibay_etcd_witness_data:

@@ -1,0 +1,504 @@
+# Single-Machine Multi-Node HA Simulation Lab for Infinibay
+#
+# Spins up a complete local HA topology on an isolated Docker bridge (172.28.0.0/24):
+#   - 3x etcd (Raft quorum: etcd1, etcd2, etcd3)
+#   - 2x Patroni + PostgreSQL 17 (streaming replication + auto-failover + REST auth)
+#   - 1x HAProxy (:5432 -> primary, :5433 -> replica, :7000 -> stats)
+#   - 1x NFSv4.2 shared storage server (+ isolated shared volumes for disks/CA/ISOs)
+#   - 2x Control Plane backends (advisory-lock leader election) + co-located Keepalived
+#     sharing each backend's netns so VIP 172.28.0.50 routes directly to the active backend
+#   - 2x Compute Agents (port 9445, 10s heartbeat, 30s self-fencing, isolated PID/socket dirs)
+#
+# Usage:
+#   ./dev.sh ha-lab start
+#   ./infinibay-cluster.sh --lab status
+#   ./dev.sh ha-lab stop
+#
+# All secrets are read from .env (never hardcoded). Run ./dev.sh ha-lab start to
+# populate missing HA lab secrets automatically.
+
+x-backend-common: &backend-common
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    target: prod
+  image: infinibay-backend:ha-lab
+  depends_on:
+    haproxy:
+      condition: service_healthy
+  environment: &backend-env
+    NODE_ENV: production
+    PORT: 4000
+    INFINIBAY_CLUSTER_MODE: ha
+    INFINIBAY_NODE_ROLE: control-plane
+    INFINIBAY_VIP: ${HA_LAB_VIP:-172.28.0.50}
+    INFINIBAY_CONTROL_PLANE_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+    INFINIBAY_CLUSTER_MTLS: ${HA_LAB_CLUSTER_MTLS:-0}
+    INFINIBAY_CLUSTER_PORT: "4433"
+    INFINIBAY_CLUSTER_CA_DIR: /opt/infinibay/ca
+    INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+    INFINIBAY_AGENT_PORT: "9445"
+    INFINIBAY_PATRONI_URL: http://patroni1:8008
+    INFINIBAY_PATRONI_URLS: http://patroni1:8008,http://patroni2:8008
+    PATRONI_RESTAPI_USER: ${PATRONI_RESTAPI_USER:-patroni}
+    PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?PATRONI_RESTAPI_PASSWORD must be set in .env}
+    INFINIBAY_ETCD_ENDPOINTS: http://etcd1:2379,http://etcd2:2379,http://etcd3:2379
+    INFINIBAY_STORAGE_PROVIDER: shared-mount
+    INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+    DATABASE_URL: postgresql://${DB_USER:-infinibay}:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@haproxy:5432/${DB_NAME:-infinibay}?schema=public
+    ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080,http://localhost:8180}
+    FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8180}
+    TOKENKEY: ${TOKENKEY:?TOKENKEY must be set in .env}
+    IDENTITY_SECRET_KEY: ${IDENTITY_SECRET_KEY:?IDENTITY_SECRET_KEY must be set in .env}
+    INFINIBAY_AGENT_HMAC_SECRET: ${INFINIBAY_AGENT_HMAC_SECRET:-${INFINISERVICE_HMAC_MASTER_SECRET:?INFINIBAY_AGENT_HMAC_SECRET must be set in .env}}
+    BCRYPT_ROUNDS: "10"
+    APP_HOST: ${APP_HOST:-localhost}
+    GRAPHIC_HOST: ${GRAPHIC_HOST:-localhost}
+    INFINIBAY_BASE_DIR: /opt/infinibay
+    INFINIBAY_ISO_DIR: /opt/infinibay/iso
+    INFINIBAY_ISO_TEMP_DIR: /opt/infinibay/iso/temp
+    INFINIBAY_ISO_PERMANENT_DIR: /opt/infinibay/iso/permanent
+    INFINIBAY_WALLPAPERS_DIR: /opt/infinibay/wallpapers
+    INFINIBAY_CORE_DISK_DIR: ${INFINIBAY_CORE_DISK_DIR:-${INFINIZATION_DISK_DIR:-/var/lib/infinibay/disks}}
+    INFINIBAY_CORE_SOCKET_DIR: ${INFINIBAY_CORE_SOCKET_DIR:-${INFINIZATION_SOCKET_DIR:-/var/lib/infinibay/sockets}}
+    INFINIBAY_CORE_PID_DIR: ${INFINIBAY_CORE_PID_DIR:-${INFINIZATION_PID_DIR:-/var/lib/infinibay/pids}}
+    INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
+  command: ["sh", "-c", "mkdir -p /opt/infinibay/ca /opt/infinibay/iso/temp /opt/infinibay/iso/permanent /opt/infinibay/wallpapers /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids && npx prisma migrate deploy && npm run start:prod"]
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://localhost:4000/health || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 30s
+  restart: unless-stopped
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. etcd 3-node Raft Quorum
+  # ---------------------------------------------------------------------------
+  etcd1:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: infinibay-lab-etcd1
+    environment:
+      ETCD_NAME: etcd1
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://172.28.0.11:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://172.28.0.11:2379
+      ETCD_INITIAL_CLUSTER: etcd1=http://172.28.0.11:2380,etcd2=http://172.28.0.12:2380,etcd3=http://172.28.0.13:2380
+      ETCD_INITIAL_CLUSTER_TOKEN: infinibay-ha-lab-etcd
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_ENABLE_V2: "false"
+    volumes:
+      - ha_lab_etcd1:/etcd-data
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.11
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  etcd2:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: infinibay-lab-etcd2
+    environment:
+      ETCD_NAME: etcd2
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://172.28.0.12:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://172.28.0.12:2379
+      ETCD_INITIAL_CLUSTER: etcd1=http://172.28.0.11:2380,etcd2=http://172.28.0.12:2380,etcd3=http://172.28.0.13:2380
+      ETCD_INITIAL_CLUSTER_TOKEN: infinibay-ha-lab-etcd
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_ENABLE_V2: "false"
+    volumes:
+      - ha_lab_etcd2:/etcd-data
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.12
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  etcd3:
+    image: quay.io/coreos/etcd:v3.5.17
+    container_name: infinibay-lab-etcd3
+    environment:
+      ETCD_NAME: etcd3
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://172.28.0.13:2380
+      ETCD_ADVERTISE_CLIENT_URLS: http://172.28.0.13:2379
+      ETCD_INITIAL_CLUSTER: etcd1=http://172.28.0.11:2380,etcd2=http://172.28.0.12:2380,etcd3=http://172.28.0.13:2380
+      ETCD_INITIAL_CLUSTER_TOKEN: infinibay-ha-lab-etcd
+      ETCD_INITIAL_CLUSTER_STATE: new
+      ETCD_ENABLE_V2: "false"
+    volumes:
+      - ha_lab_etcd3:/etcd-data
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.13
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 2. Patroni + PostgreSQL 17 (Primary + Streaming Replica)
+  # ---------------------------------------------------------------------------
+  patroni1:
+    build:
+      context: ./ha/patroni
+      dockerfile: Dockerfile
+    image: infinibay-patroni:17
+    container_name: infinibay-lab-patroni1
+    depends_on:
+      etcd1:
+        condition: service_healthy
+      etcd2:
+        condition: service_healthy
+      etcd3:
+        condition: service_healthy
+    environment:
+      PATRONI_SCOPE: infinibay-lab-pg
+      PATRONI_NAME: patroni1
+      PATRONI_CONNECT_ADDRESS: 172.28.0.21
+      PATRONI_ETCD3_HOSTS: 172.28.0.11:2379,172.28.0.12:2379,172.28.0.13:2379
+      PATRONI_SUPERUSER_PASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?PATRONI_SUPERUSER_PASSWORD must be set in .env}
+      PATRONI_REPLICATION_PASSWORD: ${PATRONI_REPLICATION_PASSWORD:?PATRONI_REPLICATION_PASSWORD must be set in .env}
+      PATRONI_RESTAPI_USER: ${PATRONI_RESTAPI_USER:-patroni}
+      PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?PATRONI_RESTAPI_PASSWORD must be set in .env}
+      DB_USER: ${DB_USER:-infinibay}
+      DB_NAME: ${DB_NAME:-infinibay}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:8108:8008"
+    volumes:
+      - ha_lab_pg1:/var/lib/postgresql/data
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.21
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8008/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 18
+      start_period: 20s
+    restart: unless-stopped
+
+  patroni2:
+    build:
+      context: ./ha/patroni
+      dockerfile: Dockerfile
+    image: infinibay-patroni:17
+    container_name: infinibay-lab-patroni2
+    depends_on:
+      patroni1:
+        condition: service_healthy
+    environment:
+      PATRONI_SCOPE: infinibay-lab-pg
+      PATRONI_NAME: patroni2
+      PATRONI_CONNECT_ADDRESS: 172.28.0.22
+      PATRONI_ETCD3_HOSTS: 172.28.0.11:2379,172.28.0.12:2379,172.28.0.13:2379
+      PATRONI_SUPERUSER_PASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?PATRONI_SUPERUSER_PASSWORD must be set in .env}
+      PATRONI_REPLICATION_PASSWORD: ${PATRONI_REPLICATION_PASSWORD:?PATRONI_REPLICATION_PASSWORD must be set in .env}
+      PATRONI_RESTAPI_USER: ${PATRONI_RESTAPI_USER:-patroni}
+      PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?PATRONI_RESTAPI_PASSWORD must be set in .env}
+      DB_USER: ${DB_USER:-infinibay}
+      DB_NAME: ${DB_NAME:-infinibay}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:8208:8008"
+    volumes:
+      - ha_lab_pg2:/var/lib/postgresql/data
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.22
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8008/readiness || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 18
+      start_period: 20s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 3. HAProxy (routes :5432 -> active Patroni primary)
+  # ---------------------------------------------------------------------------
+  haproxy:
+    image: haproxy:3.0-alpine
+    container_name: infinibay-lab-haproxy
+    depends_on:
+      patroni1:
+        condition: service_healthy
+    environment:
+      PATRONI_NODES: 172.28.0.21,172.28.0.22
+      PATRONI_PG_PORT: "5432"
+      PATRONI_API_PORT: "8008"
+    volumes:
+      - ./ha/haproxy/haproxy.cfg.tmpl:/usr/local/etc/haproxy/haproxy.cfg.tmpl:ro
+      - ./ha/haproxy/entrypoint.sh:/usr/local/bin/haproxy-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/haproxy-entrypoint.sh"]
+    ports:
+      - "127.0.0.1:5532:5432"
+      - "127.0.0.1:5533:5433"
+      - "127.0.0.1:7100:7000"
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.25
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:7000/;csv' | grep -q '^postgres-primary,BACKEND,.*UP' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 4. Shared Storage (NFSv4.2 server exporting isolated shared volumes)
+  # ---------------------------------------------------------------------------
+  nfs-server:
+    image: itsthenetwork/nfs-server-alpine:12
+    container_name: infinibay-lab-nfs
+    cap_add:
+      - SYS_ADMIN
+      - SETPCAP
+    environment:
+      SHARED_DIRECTORY: /exports
+    volumes:
+      - ha_lab_disks:/exports/disks
+      - ha_lab_iso:/exports/iso
+      - ha_lab_ca:/exports/ca
+      - ./ha/nfs-lab/exports:/etc/exports:ro
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.30
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 5. Control Plane Backends (2 replicas, advisory-lock leader election)
+  # ---------------------------------------------------------------------------
+  backend1:
+    <<: *backend-common
+    container_name: infinibay-lab-backend1
+    hostname: lab-cp-1
+    environment:
+      <<: *backend-env
+      INFINIBAY_NODE_NAME: lab-cp-1
+      KEEPALIVED_STATE_FILE: /run/keepalived/state.json
+    ports:
+      - "127.0.0.1:4101:4000"
+      - "127.0.0.1:4433:4433"
+    volumes:
+      - ha_lab_ca:/opt/infinibay/ca
+      - ha_lab_iso:/opt/infinibay/iso
+      - ha_lab_disks:/var/lib/infinibay/disks
+      - ha_lab_ka1_state:/run/keepalived:ro
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.45
+
+  backend2:
+    <<: *backend-common
+    container_name: infinibay-lab-backend2
+    hostname: lab-cp-2
+    environment:
+      <<: *backend-env
+      INFINIBAY_NODE_NAME: lab-cp-2
+      KEEPALIVED_STATE_FILE: /run/keepalived/state.json
+    ports:
+      - "127.0.0.1:4102:4000"
+      - "127.0.0.1:4434:4433"
+    volumes:
+      - ha_lab_ca:/opt/infinibay/ca
+      - ha_lab_iso:/opt/infinibay/iso
+      - ha_lab_disks:/var/lib/infinibay/disks
+      - ha_lab_ka2_state:/run/keepalived:ro
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.46
+
+  # ---------------------------------------------------------------------------
+  # 6. Keepalived VRRP VIP (172.28.0.50 bound inside active backend's netns)
+  # ---------------------------------------------------------------------------
+  keepalived1:
+    build:
+      context: ./ha/keepalived
+      dockerfile: Dockerfile
+    image: infinibay-keepalived:latest
+    container_name: infinibay-lab-keepalived1
+    network_mode: "service:backend1"
+    depends_on:
+      backend1:
+        condition: service_started
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    environment:
+      KEEPALIVED_NODE_NAME: lab-cp-1
+      KEEPALIVED_PRIORITY: "110"
+      KEEPALIVED_INTERFACE: eth0
+      KEEPALIVED_VIP: ${HA_LAB_VIP:-172.28.0.50}
+      KEEPALIVED_VIP_CIDR: "24"
+      KEEPALIVED_ROUTER_ID: "51"
+      KEEPALIVED_AUTH_PASS: ${KEEPALIVED_AUTH_PASS:?KEEPALIVED_AUTH_PASS must be set in .env}
+      KEEPALIVED_UNICAST_SRC_IP: 172.28.0.45
+      KEEPALIVED_UNICAST_PEERS: 172.28.0.46
+      KEEPALIVED_CHECK_URL: http://127.0.0.1:4000/health
+    volumes:
+      - ha_lab_ka1_state:/run/keepalived
+    restart: unless-stopped
+
+  keepalived2:
+    build:
+      context: ./ha/keepalived
+      dockerfile: Dockerfile
+    image: infinibay-keepalived:latest
+    container_name: infinibay-lab-keepalived2
+    network_mode: "service:backend2"
+    depends_on:
+      backend2:
+        condition: service_started
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    environment:
+      KEEPALIVED_NODE_NAME: lab-cp-2
+      KEEPALIVED_PRIORITY: "100"
+      KEEPALIVED_INTERFACE: eth0
+      KEEPALIVED_VIP: ${HA_LAB_VIP:-172.28.0.50}
+      KEEPALIVED_VIP_CIDR: "24"
+      KEEPALIVED_ROUTER_ID: "51"
+      KEEPALIVED_AUTH_PASS: ${KEEPALIVED_AUTH_PASS:?KEEPALIVED_AUTH_PASS must be set in .env}
+      KEEPALIVED_UNICAST_SRC_IP: 172.28.0.46
+      KEEPALIVED_UNICAST_PEERS: 172.28.0.45
+      KEEPALIVED_CHECK_URL: http://127.0.0.1:4000/health
+    volumes:
+      - ha_lab_ka2_state:/run/keepalived
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 7. Compute Agents (2 simulated compute nodes talking to VIP 172.28.0.50)
+  # ---------------------------------------------------------------------------
+  compute1:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: prod
+    image: infinibay-backend:ha-lab
+    container_name: infinibay-lab-compute1
+    hostname: lab-compute-1
+    depends_on:
+      backend1:
+        condition: service_healthy
+      keepalived1:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      INFINIBAY_CLUSTER_MODE: ha
+      INFINIBAY_NODE_ROLE: compute
+      INFINIBAY_NODE_NAME: lab-compute-1
+      NODE_ADDRESS: 172.28.0.61
+      MASTER_URL: http://${HA_LAB_VIP:-172.28.0.50}:4000
+      MASTER_CLUSTER_URL: https://${HA_LAB_VIP:-172.28.0.50}:4433
+      INFINIBAY_MASTER_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+      INFINIBAY_CLUSTER_MTLS: ${HA_LAB_CLUSTER_MTLS:-0}
+      INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      INFINIBAY_AGENT_PORT: "9445"
+      HEARTBEAT_INTERVAL_MS: "10000"
+      INFINIBAY_SELF_FENCE_MS: "30000"
+      INFINIBAY_STORAGE_PROVIDER: shared-mount
+      INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+      INFINIBAY_CORE_DISK_DIR: /var/lib/infinibay/disks
+      INFINIBAY_CORE_SOCKET_DIR: /var/lib/infinibay/runtime/sockets
+      INFINIBAY_CORE_PID_DIR: /var/lib/infinibay/runtime/pids
+      INFINIBAY_CERT_DIR: /opt/infinibay/certs
+    volumes:
+      - ha_lab_disks:/var/lib/infinibay/disks
+      - ha_lab_iso:/opt/infinibay/iso:ro
+      - ha_lab_compute1_runtime:/var/lib/infinibay/runtime
+      - ha_lab_compute1_certs:/opt/infinibay/certs
+    command: ["sh", "-c", "mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/runtime/sockets /var/lib/infinibay/runtime/pids /opt/infinibay/certs && exec node dist/agent/heartbeat-agent.js"]
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.61
+    restart: unless-stopped
+
+  compute2:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: prod
+    image: infinibay-backend:ha-lab
+    container_name: infinibay-lab-compute2
+    hostname: lab-compute-2
+    depends_on:
+      backend1:
+        condition: service_healthy
+      keepalived1:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      INFINIBAY_CLUSTER_MODE: ha
+      INFINIBAY_NODE_ROLE: compute
+      INFINIBAY_NODE_NAME: lab-compute-2
+      NODE_ADDRESS: 172.28.0.62
+      MASTER_URL: http://${HA_LAB_VIP:-172.28.0.50}:4000
+      MASTER_CLUSTER_URL: https://${HA_LAB_VIP:-172.28.0.50}:4433
+      INFINIBAY_MASTER_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
+      INFINIBAY_CLUSTER_MTLS: ${HA_LAB_CLUSTER_MTLS:-0}
+      INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      INFINIBAY_AGENT_PORT: "9445"
+      HEARTBEAT_INTERVAL_MS: "10000"
+      INFINIBAY_SELF_FENCE_MS: "30000"
+      INFINIBAY_STORAGE_PROVIDER: shared-mount
+      INFINIBAY_SHARED_STORAGE_PATH: /var/lib/infinibay/disks
+      INFINIBAY_CORE_DISK_DIR: /var/lib/infinibay/disks
+      INFINIBAY_CORE_SOCKET_DIR: /var/lib/infinibay/runtime/sockets
+      INFINIBAY_CORE_PID_DIR: /var/lib/infinibay/runtime/pids
+      INFINIBAY_CERT_DIR: /opt/infinibay/certs
+    volumes:
+      - ha_lab_disks:/var/lib/infinibay/disks
+      - ha_lab_iso:/opt/infinibay/iso:ro
+      - ha_lab_compute2_runtime:/var/lib/infinibay/runtime
+      - ha_lab_compute2_certs:/opt/infinibay/certs
+    command: ["sh", "-c", "mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/runtime/sockets /var/lib/infinibay/runtime/pids /opt/infinibay/certs && exec node dist/agent/heartbeat-agent.js"]
+    networks:
+      ha_lab_net:
+        ipv4_address: 172.28.0.62
+    restart: unless-stopped
+
+networks:
+  ha_lab_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  ha_lab_etcd1:
+  ha_lab_etcd2:
+  ha_lab_etcd3:
+  ha_lab_pg1:
+  ha_lab_pg2:
+  ha_lab_disks:
+  ha_lab_iso:
+  ha_lab_ca:
+  ha_lab_ka1_state:
+  ha_lab_ka2_state:
+  ha_lab_compute1_runtime:
+  ha_lab_compute2_runtime:
+  ha_lab_compute1_certs:
+  ha_lab_compute2_certs:

@@ -1,0 +1,63 @@
+# Development override with hot-reload (HMR for Next.js + nodemon for backend).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml down
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: dev
+    environment:
+      NODE_ENV: development
+    volumes:
+      - ./backend:/workspace/backend
+      - ./core:/workspace/core
+      - backend_node_modules:/workspace/backend/node_modules
+      - core_node_modules:/workspace/core/node_modules
+      - infinibay_data:/opt/infinibay
+      - infinibay_core_data:/var/lib/infinibay
+      - ./agent/prebuilt:/usr/local/share/infinibay/agent:ro
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /opt/infinibay/iso/temp /opt/infinibay/iso/permanent /opt/infinibay/wallpapers /opt/infinibay/agent /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids && \
+        if [ -d /usr/local/share/infinibay/agent/binaries ]; then
+          cp -ru /usr/local/share/infinibay/agent/. /opt/infinibay/agent/ 2>/dev/null || cp -r /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
+          if [ -x /opt/infinibay/agent/binaries/linux/hyperbus-bridge ]; then
+            ln -sf /opt/infinibay/agent/binaries/linux/hyperbus-bridge /usr/local/bin/hyperbus-bridge
+          fi
+        fi && \
+        (cd /workspace/core && ([ -d node_modules/.bin ] || npm install --no-audit --no-fund) && ([ -f dist/index.js ] || npm run build)) && \
+        ([ -d node_modules/.bin ] && [ -e node_modules/@infinibay/core ] || npm install --no-audit --no-fund) && \
+        npx prisma generate && \
+        npx prisma migrate deploy && \
+        nodemon --watch app --watch prisma/schema.prisma --ext ts,js,json --exec "npm start"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: dev
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_BACKEND_HOST: ${NEXT_PUBLIC_BACKEND_HOST:-http://localhost:4000}
+      NEXT_PUBLIC_GRAPHQL_API_URL: ${NEXT_PUBLIC_GRAPHQL_API_URL:-http://localhost:4000/graphql}
+    volumes:
+      - ./frontend:/workspace/frontend
+      - frontend_node_modules:/workspace/frontend/node_modules
+      - frontend_next:/workspace/frontend/.next
+    command:
+      - sh
+      - -c
+      - |
+        ([ -d node_modules/.bin ] || npm install --no-audit --no-fund) && \
+        npm run dev
+
+volumes:
+  backend_node_modules:
+  core_node_modules:
+  frontend_node_modules:
+  frontend_next:

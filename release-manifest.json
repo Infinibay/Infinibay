@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "release": "0.1.0",
+  "channel": "beta",
+  "released_at": "2026-12-28T13:28:01Z",
+  "min_client_version": "0.1.0",
+  "protocols": {
+    "graphql": "1",
+    "hyperbus": "1.0",
+    "helios_shm": "1",
+    "infinigpu_wire": "1"
+  },
+  "components": {
+    "backend": {
+      "repo": "https://github.com/Infinibay/backend.git",
+      "path": "backend",
+      "manifest_type": "npm",
+      "manifest_file": "package.json",
+      "compat": ">=0.27.0 <0.28.0",
+      "tag": "v0.27.0",
+      "commit": "9ff2efb"
+    },
+    "core": {
+      "repo": "https://github.com/Infinibay/core.git",
+      "path": "core",
+      "manifest_type": "npm",
+      "manifest_file": "package.json",
+      "compat": ">=0.7.2 <0.8.0",
+      "tag": "v0.7.2",
+      "commit": "3ed8aa7"
+    },
+    "frontend": {
+      "repo": "https://github.com/Infinibay/frontend.git",
+      "path": "frontend",
+      "manifest_type": "npm",
+      "manifest_file": "package.json",
+      "submodules": true,
+      "compat": ">=0.18.1 <0.19.0",
+      "tag": "v0.18.1",
+      "commit": "d65af29"
+    },
+    "agent": {
+      "repo": "https://github.com/Infinibay/agent.git",
+      "path": "agent",
+      "manifest_type": "cargo",
+      "manifest_file": "Cargo.toml",
+      "compat": ">=0.4.3 <0.5.0",
+      "tag": "v0.4.3",
+      "commit": "1d1d2cd"
+    },
+    "helios": {
+      "repo": "https://github.com/Infinibay/helios.git",
+      "path": "helios",
+      "manifest_type": "cargo-workspace",
+      "manifest_file": "Cargo.toml",
+      "compat": ">=0.1.0 <0.2.0",
+      "tag": "v0.1.0",
+      "commit": "f53d015"
+    },
+    "infinigpu": {
+      "repo": "https://github.com/Infinibay/infinigpu.git",
+      "path": "infinigpu",
+      "manifest_type": "cargo-workspace",
+      "manifest_file": "Cargo.toml",
+      "compat": ">=0.1.0 <0.2.0",
+      "tag": "v0.1.0",
+      "commit": "3aac77e"
+    },
+    "hyperion": {
+      "repo": "https://github.com/Infinibay/hyperion.git",
+      "path": "hyperion",
+      "manifest_type": "demantoid",
+      "manifest_file": "demantoid.toml",
+      "compat": ">=0.1.0 <0.2.0",
+      "tag": "v0.1.0",
+      "commit": "b5265c2"
+    }
+  }
+}
