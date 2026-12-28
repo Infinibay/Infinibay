@@ -185,6 +185,26 @@ def write_component_file_version(comp_dir: pathlib.Path, comp_cfg: dict, new_ver
         if n != 1:
             sys.exit(f"ERROR: Could not update [workspace.package] version in {fpath}")
         fpath.write_text(new_txt)
+        lock = comp_dir / "Cargo.lock"
+        if lock.exists():
+            if shutil.which("cargo"):
+                run(["cargo", "update", "--workspace", "--offline"], cwd=comp_dir, capture=False)
+                run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=comp_dir, capture=True)
+            else:
+                # Fallback when cargo is unavailable: update every workspace member's version in Cargo.lock
+                ltxt = lock.read_text()
+                for member_toml in comp_dir.glob("crates/*/Cargo.toml"):
+                    m_txt = member_toml.read_text()
+                    pkg_m = re.search(r'\[package\][^\[]*?^name\s*=\s*"([^"]+)"', m_txt, re.M | re.S)
+                    if pkg_m:
+                        pkg_name = pkg_m.group(1)
+                        ltxt, _ = re.subn(
+                            rf'(name = "{re.escape(pkg_name)}"\nversion = ")[^"]+(")',
+                            rf"\g<1>{new_ver}\2",
+                            ltxt,
+                            count=1,
+                        )
+                lock.write_text(ltxt)
     elif kind in ("cargo", "demantoid"):
         new_txt, n = re.subn(
             r'(\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
@@ -249,6 +269,10 @@ def evaluate_components(manifest: dict, allow_dirty: bool = False):
                 issues.append(f"tag {expected_tag} points to {tag_commit[:7]}, manifest expects {expected_sha}")
             elif tag_commit != full_head:
                 issues.append(f"HEAD ({head_sha}) != tag {expected_tag} ({tag_commit[:7]})")
+        if cfg["manifest_type"] in ("cargo", "cargo-workspace") and (cdir / "Cargo.lock").exists() and shutil.which("cargo"):
+            chk = run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=cdir, check=False)
+            if chk.returncode != 0:
+                issues.append("Cargo.lock is out of sync with Cargo.toml (cargo --locked failed)")
 
         state = "OK" if not issues else ("DIRTY" if issues == ["uncommitted changes"] else "ERR")
         if dirty and allow_dirty and state == "OK":
