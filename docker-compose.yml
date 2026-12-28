@@ -98,10 +98,18 @@ services:
       INFINIBAY_CORE_SOCKET_DIR: ${INFINIBAY_CORE_SOCKET_DIR:-${INFINIZATION_SOCKET_DIR:-/var/lib/infinibay/sockets}}
       INFINIBAY_CORE_PID_DIR: ${INFINIBAY_CORE_PID_DIR:-${INFINIZATION_PID_DIR:-/var/lib/infinibay/pids}}
       INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
+      # Hyperion pure-KVM VMM is the default hypervisor across all deployments
+      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-hyperion}
+      INFINIBAY_HYPERION_BIN: /usr/local/lib/hyperion/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
     volumes:
       - infinibay_data:/opt/infinibay
       - infinibay_core_data:/var/lib/infinibay
       - ./agent/prebuilt:/usr/local/share/infinibay/agent:ro
+      - ./hyperion/build:/usr/local/lib/hyperion:ro
+      - hyperion_run:/run/hyperion
+      - hyperion_fb:/dev/shm/hyperion
     command:
       - sh
       - -c
@@ -175,3 +183,10 @@ volumes:
     name: ${INFINIBAY_CORE_VOLUME:-infinibay_core_data}
   infinibay_caddy_data:
   infinibay_caddy_config:
+  hyperion_run:
+  hyperion_fb:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${HYPERION_FB_TMPFS_SIZE:-1g},mode=0750"

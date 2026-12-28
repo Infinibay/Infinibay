@@ -36,8 +36,8 @@ services:
       - "127.0.0.1:9454:9454"
     environment:
       INFINIGPU_ENABLED: "true"
-      # Hypervisor backend selection ("qemu" or "hyperion")
-      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-qemu}
+      # Hypervisor backend selection ("hyperion" default, or "qemu")
+      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-hyperion}
       INFINIBAY_HYPERION_BIN: /usr/local/lib/hyperion/hyperion
       INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
       INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion

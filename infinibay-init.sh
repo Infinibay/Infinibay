@@ -1109,9 +1109,37 @@ PROXY_HTTP_PORT_VAL="$(read_env_val PROXY_HTTP_PORT 8080)"
 check_legacy_core_volume
 
 # Ensure expected bind-mount directories exist so Docker never creates root-owned dirs
-mkdir -p "${ROOT_DIR}/agent/prebuilt"
+mkdir -p "${ROOT_DIR}/agent/prebuilt" "${ROOT_DIR}/hyperion/build"
 if [[ "$USE_GPU" == "true" ]]; then
-  mkdir -p "${ROOT_DIR}/hyperion/build" "${ROOT_DIR}/helios/target/windows-guest-bundle"
+  mkdir -p "${ROOT_DIR}/helios/target/windows-guest-bundle"
+fi
+
+# Auto-fetch prebuilt runtime bundle (Infinibay Agent binaries/scripts, Hyperion VMM,
+# Helios Linux/Windows guest GPU ICDs) for git-clone installs where they are not in git.
+NEED_PREBUILT="false"
+if [[ ! -x "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent" \
+   || ! -f "${ROOT_DIR}/agent/prebuilt/install/install-linux.sh" \
+   || ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+  NEED_PREBUILT="true"
+fi
+if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" ]]; then
+  NEED_PREBUILT="true"
+fi
+if [[ "$NEED_PREBUILT" == "true" && -f "${ROOT_DIR}/VERSION" ]]; then
+  REL_VER="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+  PREBUILT_ARCH="$(uname -m)"
+  PREBUILT_URL="https://github.com/Infinibay/Infinibay/releases/download/v${REL_VER}/infinibay-v${REL_VER}-prebuilt-linux-${PREBUILT_ARCH}.tar.gz"
+  info "Fetching prebuilt runtime artifacts (Agent, Hyperion VMM, Helios guest drivers) for v${REL_VER}..."
+  PREBUILT_TMP="${ROOT_DIR}/.infinibay-prebuilt.tar.gz.tmp"
+  if curl -fsSL --connect-timeout 15 --retry 2 -o "$PREBUILT_TMP" "$PREBUILT_URL"; then
+    tar -xzf "$PREBUILT_TMP" -C "${ROOT_DIR}"
+    rm -f "$PREBUILT_TMP"
+    [[ -f "${ROOT_DIR}/hyperion/build/hyperion" ]] && chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
+    ok "Prebuilt runtime artifacts installed for v${REL_VER}"
+  else
+    rm -f "$PREBUILT_TMP"
+    warn "Could not download prebuilt bundle from ${PREBUILT_URL}; continuing with local files."
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -1119,6 +1147,11 @@ fi
 # ---------------------------------------------------------------------------
 COMPOSE_FILES=(-f "${ROOT_DIR}/docker-compose.yml")
 COMPOSE_FILE_STR="docker-compose.yml"
+if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+  upsert_env_key "INFINIBAY_HYPERVISOR" "hyperion"
+else
+  ensure_env_key "INFINIBAY_HYPERVISOR" "qemu"
+fi
 if [[ "$USE_GPU" == "true" ]]; then
   COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.gpu.yml")
   COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.gpu.yml"
@@ -1128,11 +1161,6 @@ if [[ "$USE_GPU" == "true" ]]; then
   fi
   upsert_env_key "INFINIGPU_ENABLED" "true"
   ensure_env_key "INFINIGPU_HELIOS_ENABLED" "true"
-  if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
-    ensure_env_key "INFINIBAY_HYPERVISOR" "hyperion"
-  else
-    ensure_env_key "INFINIBAY_HYPERVISOR" "qemu"
-  fi
 else
   upsert_env_key "INFINIGPU_ENABLED" "false"
 fi

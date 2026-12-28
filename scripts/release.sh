@@ -419,6 +419,36 @@ def cmd_fetch():
         else:
             print(f"  [OK] {name} @ {tag} ({actual_sha})")
 
+    # Fetch prebuilt runtime artifacts (Agent binaries/scripts, Hyperion VMM,
+    # Helios Linux/Windows guest GPU ICDs) for git-clone installs if any are missing.
+    required_runtime_files = [
+        root / "agent" / "prebuilt" / "binaries" / "linux" / "infinibay-agent",
+        root / "agent" / "prebuilt" / "install" / "install-linux.sh",
+        root / "hyperion" / "build" / "hyperion",
+        root / "helios" / "target" / "windows-guest-bundle" / "linux" / "helios-guest-linux.tar.gz",
+    ]
+    if any(not p.is_file() for p in required_runtime_files):
+        rel_tag = f"v{manifest['release']}"
+        arch = os.uname().machine
+        bundle_name = f"infinibay-{rel_tag}-prebuilt-linux-{arch}.tar.gz"
+        bundle_url = f"https://github.com/Infinibay/Infinibay/releases/download/{rel_tag}/{bundle_name}"
+        print(f"==> Fetching prebuilt runtime bundle ({bundle_name})...")
+        tmp_bundle = root / ".infinibay-prebuilt.tar.gz.tmp"
+        dl = subprocess.run(
+            ["curl", "-fsSL", "--connect-timeout", "15", "--retry", "2", "-o", str(tmp_bundle), bundle_url],
+            check=False,
+        )
+        if dl.returncode == 0 and tmp_bundle.is_file():
+            subprocess.run(["tar", "-xzf", str(tmp_bundle), "-C", str(root)], check=True)
+            tmp_bundle.unlink(missing_ok=True)
+            hbin = root / "hyperion" / "build" / "hyperion"
+            if hbin.is_file():
+                hbin.chmod(0o755)
+            print("  [OK] Prebuilt runtime artifacts extracted (agent, hyperion, helios guest drivers)")
+        else:
+            tmp_bundle.unlink(missing_ok=True)
+            print(f"  [WARN] Could not download {bundle_url} — run from release tarball or build locally")
+
 
 def cmd_pack():
     allow_dirty = "--allow-dirty" in args
@@ -480,7 +510,7 @@ def cmd_publish():
             print(f"  [ERR] {e}", file=sys.stderr)
         sys.exit(1)
 
-    if git_capture(root, "status", "--porcelain"):
+    if git_capture(root, "status", "--porcelain", "--untracked-files=no"):
         sys.exit("ERROR: Root repository has uncommitted changes. Commit release-manifest.json and VERSION first.")
 
     tag = f"v{ver}"
@@ -495,6 +525,33 @@ def cmd_publish():
     sha_file = root / f"infinibay-{tag}-linux-x86_64.tar.gz.sha256"
     if not tarball.exists() or not sha_file.exists():
         run([str(root / "scripts" / "create-release-tarball.sh"), "--version", ver], cwd=root, capture=False)
+
+    # Also build unified prebuilt runtime bundle (Agent + Hyperion VMM + Helios guest ICDs)
+    # so git-clone installs (`./scripts/release.sh fetch` / `./infinibay-init.sh`) have
+    # 100% parity with the self-contained release tarball.
+    prebuilt_tar = pathlib.Path("/tmp") / f"infinibay-{tag}-prebuilt-linux-x86_64.tar.gz"
+    assets = [str(tarball), str(sha_file), str(manifest_path)]
+    tar_paths = []
+    if (root / "agent" / "prebuilt" / "binaries").is_dir():
+        tar_paths.append("agent/prebuilt")
+    if (root / "hyperion" / "build" / "hyperion").is_file():
+        tar_paths.append("hyperion/build/hyperion")
+    if (root / "helios" / "target" / "windows-guest-bundle" / "linux" / "helios-guest-linux.tar.gz").is_file():
+        tar_paths.append("helios/target/windows-guest-bundle")
+    if tar_paths:
+        print(f"==> Packing {prebuilt_tar.name} ({', '.join(tar_paths)})...")
+        run(
+            [
+                "tar", "-czf", str(prebuilt_tar),
+                "--exclude=bin/helios-gpu-suite*",
+                "--exclude=*.log",
+                "-C", str(root),
+                *tar_paths,
+            ],
+            cwd=root,
+            capture=False,
+        )
+        assets.append(str(prebuilt_tar))
 
     lines = [
         f"## Infinibay {tag}",
@@ -520,7 +577,7 @@ def cmd_publish():
 
     gh_cmd = [
         "gh", "release", "create", tag,
-        str(tarball), str(sha_file), str(manifest_path),
+        *assets,
         "--title", f"Infinibay {tag}",
         "--notes", notes,
     ]
@@ -528,7 +585,10 @@ def cmd_publish():
         gh_cmd.append("--draft")
     if prerelease:
         gh_cmd.append("--prerelease")
-    run(gh_cmd, cwd=root, capture=False)
+    try:
+        run(gh_cmd, cwd=root, capture=False)
+    finally:
+        prebuilt_tar.unlink(missing_ok=True)
 
 
 dispatch = {
