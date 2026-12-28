@@ -89,7 +89,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake nasm file curl \
-            libasound2-dev libusb-1.0-0-dev \
+            libasound2-dev libusb-1.0-0-dev libusbredirhost-dev \
             libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libfontconfig1-dev libvulkan-dev
@@ -110,7 +110,17 @@ jobs:
         if: matrix.platform == 'linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: ./infinigpu/scripts/build-packages.sh deb appimage
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path infinigpu/Cargo.toml -p infinigpu-client
+          ./infinigpu/scripts/build-packages.sh --skip-build deb appimage
+          test -s infinigpu/target/release/infinigpu-client
+          ls -lh infinigpu/dist/*.deb infinigpu/dist/*.AppImage
+          APPIMAGE_BYTES="$(stat -c%s infinigpu/dist/*.AppImage)"
+          if [ "$APPIMAGE_BYTES" -lt 5000000 ]; then
+            echo "ERROR: AppImage too small (${APPIMAGE_BYTES} bytes) — binary missing!" >&2
+            exit 1
+          fi
 
       # --- Windows (windows-latest): .exe + Inno Setup installer ---
       - name: Ensure Windows build tools (Inno Setup, NASM)
