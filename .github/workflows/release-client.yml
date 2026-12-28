@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional release tag (e.g. client-v0.1.0). Leave empty for a dry-run build without publishing a GitHub Release.'
+        description: 'Release tag to attach/publish packages to (e.g. v0.1.0 or client-v0.1.0). Leave empty for a dry-run build.'
         required: false
         default: ''
 
@@ -36,11 +36,41 @@ jobs:
             platform: macos
 
     steps:
-      - name: Checkout repository
+      - name: Checkout platform repository
         uses: actions/checkout@v4
 
-      - name: Fetch pinned component tags from release-manifest.json
-        run: ./scripts/release.sh fetch
+      - name: Read pinned infinigpu tag from release-manifest.json
+        id: manifest
+        shell: bash
+        run: |
+          TAG="$(python3 -c 'import json; print(json.load(open("release-manifest.json"))["components"]["infinigpu"]["tag"])' 2>/dev/null || python -c 'import json; print(json.load(open("release-manifest.json"))["components"]["infinigpu"]["tag"])')"
+          echo "infinigpu_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Pinned infinigpu tag: ${TAG}"
+
+      - name: Checkout Infinibay/infinigpu at pinned tag
+        uses: actions/checkout@v4
+        with:
+          repository: Infinibay/infinigpu
+          ref: ${{ steps.manifest.outputs.infinigpu_tag }}
+          path: infinigpu
+
+      - name: Detect optional code-signing configuration
+        id: signing
+        shell: bash
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+        run: |
+          if [ -n "$AZURE_SIGNING_ENDPOINT" ]; then
+            echo "has_azure=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_azure=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$APPLE_DEVELOPER_CERT_P12" ]; then
+            echo "has_apple=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_apple=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -99,10 +129,11 @@ jobs:
 
       - name: Build Windows binary
         if: matrix.platform == 'windows'
+        shell: pwsh
         run: cargo build --release --manifest-path infinigpu/Cargo.toml -p infinigpu-client
 
       - name: Azure login (for Trusted Signing)
-        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        if: matrix.platform == 'windows' && steps.signing.outputs.has_azure == 'true'
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -111,7 +142,7 @@ jobs:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
       - name: Sign Windows binary (Azure Trusted Signing)
-        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        if: matrix.platform == 'windows' && steps.signing.outputs.has_azure == 'true'
         uses: azure/trusted-signing-action@v0
         with:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
@@ -123,13 +154,32 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Build Windows Inno Setup installer
+      - name: Build Windows Inno Setup installer & portable zip
         if: matrix.platform == 'windows'
-        shell: bash
-        run: ./infinigpu/scripts/build-packages.sh --skip-build exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $versionLine = Select-String -Path "infinigpu\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $versionLine.Matches.Groups[1].Value
+          $distDir = Join-Path $PWD "infinigpu\dist"
+          $binPath = Join-Path $PWD "infinigpu\target\release\infinigpu-client.exe"
+          $issPath = Join-Path $PWD "infinigpu\packaging\windows\infinigpu-client.iss"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command ISCC.exe).Source
+          }
+
+          & $iscc "/DAppVersion=$version" "/DBinPath=$binPath" "/DOutputDir=$distDir" $issPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Also package a portable zip containing the standalone .exe
+          Compress-Archive -Path $binPath -DestinationPath (Join-Path $distDir "Infinibay-Client-$version-win-x64-portable.zip") -Force
+          Get-ChildItem $distDir
 
       - name: Sign Windows installer (Azure Trusted Signing)
-        if: matrix.platform == 'windows' && secrets.AZURE_SIGNING_ENDPOINT != ''
+        if: matrix.platform == 'windows' && steps.signing.outputs.has_azure == 'true'
         uses: azure/trusted-signing-action@v0
         with:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
@@ -142,12 +192,16 @@ jobs:
           timestamp-digest: SHA256
 
       # --- macOS (macos-14): universal (aarch64 + x86_64) .dmg ---
+      - name: Install macOS build dependencies
+        if: matrix.platform == 'macos'
+        run: brew install nasm
+
       - name: Build macOS universal .dmg
         if: matrix.platform == 'macos'
         run: ./infinigpu/scripts/build-packages.sh --universal dmg
 
       - name: Sign and notarize macOS .dmg
-        if: matrix.platform == 'macos' && secrets.APPLE_DEVELOPER_CERT_P12 != ''
+        if: matrix.platform == 'macos' && steps.signing.outputs.has_apple == 'true'
         env:
           APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
           APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
@@ -217,7 +271,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release
+    name: Publish GitHub Release Assets
     needs: build
     runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/client-v') || inputs.tag != ''
@@ -232,22 +286,25 @@ jobs:
           pattern: infinibay-client-*
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
+      - name: Generate client SHA256SUMS
         run: |
           set -euo pipefail
           cd infinigpu/dist
-          rm -f SHA256SUMS SHA256SUMS.minisig
-          sha256sum * > SHA256SUMS
+          rm -f infinibay-client-SHA256SUMS.txt infinibay-client-SHA256SUMS.txt.minisig
+          sha256sum * > infinibay-client-SHA256SUMS.txt
           ls -lh
-          cat SHA256SUMS
+          cat infinibay-client-SHA256SUMS.txt
 
-      - name: Sign SHA256SUMS with Minisign
-        if: secrets.MINISIGN_KEY != ''
+      - name: Sign SHA256SUMS with Minisign (if configured)
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${MINISIGN_KEY:-}" ]]; then
+            echo "MINISIGN_KEY not configured; skipping minisign."
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends minisign
           KEY_FILE="${RUNNER_TEMP}/minisign.key"
@@ -255,15 +312,24 @@ jobs:
           printf '%s\n' "$MINISIGN_KEY" > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
           if [[ -n "${MINISIGN_PASSWORD:-}" ]]; then
-            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -Sm infinigpu/dist/SHA256SUMS -s "$KEY_FILE"
+            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -Sm infinigpu/dist/infinibay-client-SHA256SUMS.txt -s "$KEY_FILE"
           else
-            minisign -Sm infinigpu/dist/SHA256SUMS -s "$KEY_FILE" -W
+            minisign -Sm infinigpu/dist/infinibay-client-SHA256SUMS.txt -s "$KEY_FILE" -W
           fi
 
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
-          name: Infinibay Client ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
-          generate_release_notes: true
-          files: infinigpu/dist/*
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TARGET_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Attaching client packages to existing release ${TARGET_TAG}..."
+            gh release upload "$TARGET_TAG" infinigpu/dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            echo "Creating new release ${TARGET_TAG}..."
+            gh release create "$TARGET_TAG" infinigpu/dist/* \
+              --title "Infinibay Client ${TARGET_TAG}" \
+              --generate-notes \
+              --repo "${GITHUB_REPOSITORY}"
+          fi
