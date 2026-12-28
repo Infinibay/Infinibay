@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.1.0",
+  "release": "0.1.1",
   "channel": "beta",
-  "released_at": "2026-12-28T13:28:01Z",
+  "released_at": "2026-12-28T19:03:45Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
@@ -17,8 +17,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.27.0 <0.28.0",
-      "tag": "v0.27.0",
-      "commit": "9ff2efb"
+      "tag": "v0.27.1",
+      "commit": "5446660"
     },
     "core": {
       "repo": "https://github.com/Infinibay/core.git",
@@ -26,8 +26,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.7.2 <0.8.0",
-      "tag": "v0.7.2",
-      "commit": "3ed8aa7"
+      "tag": "v0.7.3",
+      "commit": "2fa0d1e"
     },
     "frontend": {
       "repo": "https://github.com/Infinibay/frontend.git",
@@ -36,8 +36,8 @@
       "manifest_file": "package.json",
       "submodules": true,
       "compat": ">=0.18.1 <0.19.0",
-      "tag": "v0.18.1",
-      "commit": "d65af29"
+      "tag": "v0.18.2",
+      "commit": "e0433da"
     },
     "agent": {
       "repo": "https://github.com/Infinibay/agent.git",
@@ -63,8 +63,8 @@
       "manifest_type": "cargo-workspace",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.1.0 <0.2.0",
-      "tag": "v0.1.0",
-      "commit": "3aac77e"
+      "tag": "v0.1.1",
+      "commit": "8eeae8c"
     },
     "hyperion": {
       "repo": "https://github.com/Infinibay/hyperion.git",
