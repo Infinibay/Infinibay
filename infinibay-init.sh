@@ -1365,7 +1365,13 @@ if [[ "$HA_MODE" == "true" ]]; then
   if [[ "$DO_BUILD" == "true" ]]; then
     UP_ARGS+=(--build)
   fi
+  PREV_BACKEND_ID="$("${DOCKER_CMD[@]}" inspect -f '{{.Id}}' infinibay-backend 2>/dev/null || true)"
   "${DOCKER_CMD[@]}" compose "${HA_PROFILES[@]}" "${HA_COMPOSE_FILES[@]}" "${UP_ARGS[@]}"
+  NEW_BACKEND_ID="$("${DOCKER_CMD[@]}" inspect -f '{{.Id}}' infinibay-backend 2>/dev/null || true)"
+  if [[ "$USE_GPU" == "true" && -n "$PREV_BACKEND_ID" && -n "$NEW_BACKEND_ID" && "$PREV_BACKEND_ID" != "$NEW_BACKEND_ID" ]]; then
+    info "Backend container recreated; recreating GPU sidecars to sync shared network/PID namespace..."
+    "${DOCKER_CMD[@]}" compose "${HA_PROFILES[@]}" "${HA_COMPOSE_FILES[@]}" up -d --no-deps --force-recreate infinigpu-host helios-host || true
+  fi
 
   if [[ "$HA_ACTION" == "init" ]]; then
     echo "==> 5/5 Checking initial HA database bootstrap..."
@@ -1460,7 +1466,13 @@ UP_ARGS=(up -d --remove-orphans)
 if [[ "$DO_BUILD" == "true" ]]; then
   UP_ARGS+=(--build)
 fi
+PREV_BACKEND_ID="$("${DOCKER_CMD[@]}" inspect -f '{{.Id}}' infinibay-backend 2>/dev/null || true)"
 "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" "${UP_ARGS[@]}"
+NEW_BACKEND_ID="$("${DOCKER_CMD[@]}" inspect -f '{{.Id}}' infinibay-backend 2>/dev/null || true)"
+if [[ "$USE_GPU" == "true" && -n "$PREV_BACKEND_ID" && -n "$NEW_BACKEND_ID" && "$PREV_BACKEND_ID" != "$NEW_BACKEND_ID" ]]; then
+  info "Backend container recreated; recreating GPU sidecars (infinigpu-host, helios-host) to sync network/PID namespace..."
+  "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" up -d --no-deps --force-recreate infinigpu-host helios-host
+fi
 
 if [[ "$MODE" == "dev" ]]; then
   info "Ensuring Infinibay Core build & Prisma schema sync inside dev backend..."

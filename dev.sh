@@ -11,6 +11,14 @@ read_env_var() {
 }
 
 USE_GPU="${INFINIGPU_ENABLED:-$(read_env_var INFINIGPU_ENABLED)}"
+if [[ "$USE_GPU" != "true" && "$(read_env_var COMPOSE_FILE)" == *"docker-compose.gpu.yml"* ]]; then
+  USE_GPU="true"
+fi
+if [[ "$USE_GPU" != "true" ]] && command -v docker >/dev/null 2>&1; then
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -Eq '^infinibay-(infinigpu|helios)-host$'; then
+    USE_GPU="true"
+  fi
+fi
 if [[ "${1:-}" == "--gpu" ]]; then
   USE_GPU="true"
   shift
@@ -37,7 +45,7 @@ Opciones globales:
 Comandos:
   start [--build]      Levanta Infinibay en modo desarrollo (hot-reload)
   stop                 Detiene los contenedores (conserva BD y node_modules)
-  restart [servicio]   Reinicia todos los servicios o uno específico (frontend|backend|infinigpu-host|postgres)
+  restart [servicio]   Reinicia todos los servicios o uno específico (frontend|backend|infinigpu-host|helios-host|postgres)
   logs [servicio]      Muestra los logs en vivo
   status               Muestra el estado de los contenedores
   build                Reconstruye las imágenes de desarrollo
@@ -73,6 +81,33 @@ check_env_file() {
   fi
 }
 
+get_backend_container_id() {
+  docker inspect -f '{{.Id}}' infinibay-backend 2>/dev/null || true
+}
+
+warn_if_vms_running() {
+  if docker inspect -f '{{.State.Running}}' infinibay-backend 2>/dev/null | grep -qx 'true'; then
+    if docker exec infinibay-backend sh -c 'pgrep -x hyperion >/dev/null 2>&1 || pgrep -f qemu-system >/dev/null 2>&1' 2>/dev/null; then
+      echo "Aviso: Hay VMs activas ejecutándose en infinibay-backend; reiniciar o recrear backend interrumpirá sus procesos." >&2
+    fi
+  fi
+}
+
+recreate_gpu_sidecars() {
+  [[ "$USE_GPU" == "true" ]] || return 0
+  local available sidecars=() svc
+  available="$("${COMPOSE_CMD[@]}" config --services 2>/dev/null || true)"
+  for svc in infinigpu-host helios-host; do
+    if printf '%s\n' "$available" | grep -qx "$svc"; then
+      sidecars+=("$svc")
+    fi
+  done
+  if [[ ${#sidecars[@]} -gt 0 ]]; then
+    echo "Recreando sidecars GPU (${sidecars[*]}) para resincronizar network_mode/pid: \"service:backend\"..."
+    "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate "${sidecars[@]}"
+  fi
+}
+
 cmd="${1:-}"
 shift || true
 
@@ -94,7 +129,18 @@ case "$cmd" in
       done
     fi
     echo "Levantando Infinibay en modo desarrollo..."
+    prev_backend_id="$(get_backend_container_id)"
+    for arg in "$@"; do
+      if [[ "$arg" == "--force-recreate" || "$arg" == "--build" ]]; then
+        warn_if_vms_running
+        break
+      fi
+    done
     "${COMPOSE_CMD[@]}" up -d "$@"
+    new_backend_id="$(get_backend_container_id)"
+    if [[ "$USE_GPU" == "true" && -n "$prev_backend_id" && -n "$new_backend_id" && "$prev_backend_id" != "$new_backend_id" ]]; then
+      recreate_gpu_sidecars
+    fi
     frontend_port="$(read_env_var FRONTEND_PORT)"
     backend_port="$(read_env_var BACKEND_PORT)"
     frontend_port="${frontend_port:-3000}"
@@ -111,11 +157,23 @@ case "$cmd" in
     ;;
   restart)
     check_env_file
-    if [[ "$USE_GPU" == "true" && "${1:-}" == "backend" && $# -eq 1 ]]; then
-      "${COMPOSE_CMD[@]}" restart backend
-      "${COMPOSE_CMD[@]}" up -d --no-recreate infinigpu-host helios-host
+    restarts_backend="false"
+    if [[ $# -eq 0 ]]; then
+      restarts_backend="true"
     else
-      "${COMPOSE_CMD[@]}" restart "$@"
+      for arg in "$@"; do
+        if [[ "$arg" == "backend" ]]; then
+          restarts_backend="true"
+          break
+        fi
+      done
+    fi
+    if [[ "$restarts_backend" == "true" ]]; then
+      warn_if_vms_running
+    fi
+    "${COMPOSE_CMD[@]}" restart "$@"
+    if [[ "$restarts_backend" == "true" && "$USE_GPU" == "true" ]]; then
+      recreate_gpu_sidecars
     fi
     ;;
   logs)
