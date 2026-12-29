@@ -203,23 +203,16 @@ if [[ "$BUILD_HELIOS_GUEST" == "true" ]]; then
     echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/helios-ctl"
   fi
 
-  # 3c. Vulkan & CUDA ICD shared libraries (pure-Demantoid --shared when available, else Rust fallback)
-  if [[ -f "${ROOT_DIR}/helios/dm/helios-vk-icd/src/cdylib_vk.dm" ]]; then
-    (cd "${ROOT_DIR}/helios/dm/helios-vk-icd" \
-      && "$DM_BIN" build --shared --verified -O3 -o "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so" src/cdylib_vk.dm)
-    chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
-    echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
-  elif [[ -d "${ROOT_DIR}/helios/crates/helios-vk-icd" ]]; then
-    (cd "${ROOT_DIR}/helios" && cargo build --release --locked -p helios-vk-icd)
-    cp -f "${ROOT_DIR}/helios/target/release/libhelios_vk_icd.so" "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
-    chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
-  else
-    echo "ERROR: Neither helios/dm/helios-vk-icd/src/cdylib_vk.dm nor helios/crates/helios-vk-icd found." >&2
-    exit 1
-  fi
+  # 3c. Pure-Demantoid Vulkan & CUDA ICD shared libraries (0 Cargo)
+  (cd "${ROOT_DIR}/helios/dm/helios-vk-icd" \
+    && "$DM_BIN" verify --check-lock specs.lock src/main.dm \
+    && "$DM_BIN" build --shared --verified -O3 -o "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so" src/cdylib_vk.dm)
+  chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
+  echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
 
   if [[ -f "${ROOT_DIR}/helios/dm/helios-cuda-icd/src/cdylib_cuda.dm" ]]; then
     (cd "${ROOT_DIR}/helios/dm/helios-cuda-icd" \
+      && "$DM_BIN" verify --check-lock specs.lock src/main.dm \
       && "$DM_BIN" build --shared --verified -O3 -o "${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so" src/cdylib_cuda.dm)
     chmod +x "${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so"
     echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so"
