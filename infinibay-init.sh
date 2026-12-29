@@ -18,6 +18,11 @@ RUN_PREFLIGHT=true
 AUTO_YES=false
 IS_UPGRADE=false
 DO_FETCH=false
+DO_BUILD_FROM_SOURCE=false
+ADMIN_EXPLICIT=false
+if [[ -n "${INFINIBAY_ADMIN_EMAIL:-}" || -n "${INFINIBAY_ADMIN_PASSWORD:-}" ]]; then
+  ADMIN_EXPLICIT=true
+fi
 
 # Initial Super Admin account (seeded automatically on empty database)
 ADMIN_EMAIL="${INFINIBAY_ADMIN_EMAIL:-}"
@@ -77,9 +82,10 @@ Options:
   --no-gpu          Force CPU-only mode even if a hardware GPU is detected
   --build           Force rebuilding Docker images before starting
   --no-build        Skip building Docker images before starting
+  --build-from-source Compile Demantoid, Hyperion VMM, Agent, and Helios Linux guest stack from source
   --no-preflight    Skip running production-preflight after startup
-  --admin-email <e> Initial Super Admin email (used only when DB has 0 users)
-  --admin-password <p> Initial Super Admin password (min 8 chars; auto-generated in -y mode)
+  --admin-email <e> Optional: pre-seed initial Super Admin (otherwise created in browser at /setup)
+  --admin-password <p> Optional: pre-seed initial Super Admin password (min 8 chars)
   --admin-first-name <n> Initial Super Admin first name (default: Admin)
   --admin-last-name <n>  Initial Super Admin last name (default: User)
   -y, --yes         Non-interactive mode (auto-accept missing package installs; defaults to --prod)
@@ -132,9 +138,10 @@ while [[ $# -gt 0 ]]; do
     --no-gpu) USE_GPU=false; GPU_EXPLICIT=true; shift ;;
     --build) DO_BUILD="true"; shift ;;
     --no-build) DO_BUILD="false"; shift ;;
+    --build-from-source) DO_BUILD_FROM_SOURCE=true; shift ;;
     --no-preflight) RUN_PREFLIGHT=false; shift ;;
-    --admin-email) require_arg "$1" "$#"; ADMIN_EMAIL="$2"; shift 2 ;;
-    --admin-password) require_arg "$1" "$#"; ADMIN_PASSWORD="$2"; shift 2 ;;
+    --admin-email) require_arg "$1" "$#"; ADMIN_EMAIL="$2"; ADMIN_EXPLICIT=true; shift 2 ;;
+    --admin-password) require_arg "$1" "$#"; ADMIN_PASSWORD="$2"; ADMIN_EXPLICIT=true; shift 2 ;;
     --admin-first-name) require_arg "$1" "$#"; ADMIN_FIRST_NAME="$2"; shift 2 ;;
     --admin-last-name) require_arg "$1" "$#"; ADMIN_LAST_NAME="$2"; shift 2 ;;
     -y|--yes) AUTO_YES=true; shift ;;
@@ -376,48 +383,10 @@ if [[ "$GPU_EXPLICIT" != "true" ]]; then
   fi
 fi
 
-# Prompt for initial Super Admin credentials upfront in interactive mode (used only if DB is empty)
-if [[ "$HA_MODE" != "true" || "$HA_ACTION" == "init" ]]; then
-  if [[ "$AUTO_YES" != "true" && -t 0 && "$IS_UPGRADE" != "true" ]]; then
-    echo ""
-    echo -e "${C_BOLD}Initial Administrator Account (used if database is empty):${C_RESET}"
-    if [[ -z "$ADMIN_EMAIL" ]]; then
-      read -r -p "  Admin email [admin@infinibay.local]: " ADMIN_EMAIL
-    fi
-    if [[ -z "$ADMIN_FIRST_NAME" ]]; then
-      read -r -p "  First name [Admin]: " ADMIN_FIRST_NAME
-    fi
-    if [[ -z "$ADMIN_LAST_NAME" ]]; then
-      read -r -p "  Last name [User]: " ADMIN_LAST_NAME
-    fi
-    if [[ -z "$ADMIN_PASSWORD" ]]; then
-      while true; do
-        read -r -s -p "  Admin password (min 8 chars, leave empty to auto-generate): " ADMIN_PASSWORD
-        echo ""
-        if [[ -z "$ADMIN_PASSWORD" ]]; then
-          break
-        fi
-        if [[ ${#ADMIN_PASSWORD} -lt 8 || "$ADMIN_PASSWORD" == "password" ]]; then
-          warn "Password is shorter than 8 characters or uses the weak default."
-          if confirm_prompt "I know what I'm doing — use this password anyway?" "N"; then
-            ADMIN_ALLOW_WEAK=true
-            break
-          fi
-          ADMIN_PASSWORD=""
-        else
-          read -r -s -p "  Confirm password: " ADMIN_PASSWORD_CONFIRM
-          echo ""
-          if [[ "$ADMIN_PASSWORD" != "$ADMIN_PASSWORD_CONFIRM" ]]; then
-            warn "Passwords do not match. Try again."
-            ADMIN_PASSWORD=""
-            continue
-          fi
-          break
-        fi
-      done
-    fi
-  fi
-
+# Initial Super Admin credentials:
+# By default, the Super Admin account is created in the browser at /setup (no redundant CLI prompt).
+# Headless/CI automation can still pre-seed an admin explicitly via --admin-email / --admin-password.
+if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
   ADMIN_EMAIL="${ADMIN_EMAIL:-admin@infinibay.local}"
   ADMIN_FIRST_NAME="${ADMIN_FIRST_NAME:-Admin}"
   ADMIN_LAST_NAME="${ADMIN_LAST_NAME:-User}"
@@ -1122,6 +1091,17 @@ if [[ "$USE_GPU" == "true" ]]; then
   mkdir -p "${ROOT_DIR}/helios/target/windows-guest-bundle"
 fi
 
+# Optional full from-source compilation (Demantoid -> Hyperion -> Agent -> Helios Linux guest)
+if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
+  if [[ -x "${ROOT_DIR}/scripts/build-from-source.sh" ]]; then
+    info "Building native runtime components from source (Demantoid, Hyperion, Agent, Helios guest)..."
+    "${ROOT_DIR}/scripts/build-from-source.sh" --all
+  else
+    err "scripts/build-from-source.sh not found."
+    exit 1
+  fi
+fi
+
 # Auto-fetch prebuilt runtime bundle (Infinibay Agent binaries/scripts, Hyperion VMM,
 # Helios Linux/Windows guest GPU ICDs) for git-clone installs where they are not in git.
 NEED_PREBUILT="false"
@@ -1215,23 +1195,36 @@ EXISTING_USERS="$("${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T backe
 ' 2>/dev/null | tr -d '\r\n' | grep -Eo '^-?[0-9]+$' | tail -n1 || echo "-1")"
 
 if [[ "$EXISTING_USERS" == "0" ]]; then
-  info "Empty database detected — seeding Super Admin (${ADMIN_EMAIL}), RBAC roles, Default department, and /setup..."
-  if DEFAULT_ADMIN_EMAIL="$ADMIN_EMAIL" \
-     DEFAULT_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-     DEFAULT_ADMIN_FIRST_NAME="$ADMIN_FIRST_NAME" \
-     DEFAULT_ADMIN_LAST_NAME="$ADMIN_LAST_NAME" \
-     ALLOW_WEAK_ADMIN_PASSWORD="$( [[ "$ADMIN_ALLOW_WEAK" == "true" ]] && echo 1 || echo 0 )" \
-     "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T \
-       -e DEFAULT_ADMIN_EMAIL \
-       -e DEFAULT_ADMIN_PASSWORD \
-       -e DEFAULT_ADMIN_FIRST_NAME \
-       -e DEFAULT_ADMIN_LAST_NAME \
-       -e ALLOW_WEAK_ADMIN_PASSWORD \
-       backend npm run seed; then
-    SEED_RAN=true
-    ok "Initial Super Admin (${ADMIN_EMAIL}), roles, Default department, and /setup wizard initialized"
+  if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
+    info "Empty database detected — seeding Super Admin (${ADMIN_EMAIL}), RBAC roles, Default department, and /setup..."
+    if DEFAULT_ADMIN_EMAIL="$ADMIN_EMAIL" \
+       DEFAULT_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+       DEFAULT_ADMIN_FIRST_NAME="$ADMIN_FIRST_NAME" \
+       DEFAULT_ADMIN_LAST_NAME="$ADMIN_LAST_NAME" \
+       ALLOW_WEAK_ADMIN_PASSWORD="$( [[ "$ADMIN_ALLOW_WEAK" == "true" ]] && echo 1 || echo 0 )" \
+       "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T \
+         -e DEFAULT_ADMIN_EMAIL \
+         -e DEFAULT_ADMIN_PASSWORD \
+         -e DEFAULT_ADMIN_FIRST_NAME \
+         -e DEFAULT_ADMIN_LAST_NAME \
+         -e ALLOW_WEAK_ADMIN_PASSWORD \
+         backend npm run seed; then
+      SEED_RAN=true
+      ok "Initial Super Admin (${ADMIN_EMAIL}), roles, Default department, and /setup wizard initialized"
+    else
+      warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec backend npm run seed"
+    fi
   else
-    warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec backend npm run seed"
+    info "Empty database detected — seeding RBAC roles, Default department, and opening /setup wizard..."
+    if SKIP_ADMIN_SEED=1 \
+       "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T \
+         -e SKIP_ADMIN_SEED \
+         backend npm run seed; then
+      SEED_RAN=true
+      ok "Roles, Default department, and /setup wizard initialized (create your Super Admin in the browser at /setup)"
+    else
+      warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec -e SKIP_ADMIN_SEED=1 backend npm run seed"
+    fi
   fi
 elif [[ "$EXISTING_USERS" =~ ^[1-9][0-9]*$ ]]; then
   ok "Database already initialized (${EXISTING_USERS} user(s) present); preserving existing accounts"
@@ -1310,29 +1303,29 @@ else
   fi
   echo "  GraphQL (Caddy):   http://localhost:${PROXY_HTTP_PORT_VAL}/graphql"
 fi
+echo "  Hypervisor:        $(read_env_val INFINIBAY_HYPERVISOR hyperion)"
 if [[ "$USE_GPU" == "true" ]]; then
   echo "  InfiniGPU Host:    ${INFINIGPU_STATUS}"
   echo "  Helios GPU Host:   ${HELIOS_STATUS}"
-  echo "  Hypervisor:        $(read_env_val INFINIBAY_HYPERVISOR qemu)"
 fi
 echo ""
 echo "Next steps:"
-if [[ "$SEED_RAN" == "true" ]]; then
+if [[ "$SEED_RAN" == "true" && "$ADMIN_EXPLICIT" == "true" ]]; then
   echo -e "  ${C_BOLD}Initial Super Admin credentials:${C_RESET}"
   echo "    Email:    ${ADMIN_EMAIL}"
   if [[ "$ADMIN_PASSWORD_GENERATED" == "true" ]]; then
     echo "    Password: ${ADMIN_PASSWORD}  (auto-generated — save this!)"
   else
-    echo "    Password: (the password you entered during install)"
+    echo "    Password: (the password you passed via --admin-password)"
   fi
   echo ""
 fi
 if [[ "$MODE" == "dev" ]]; then
-  echo "  1. Open http://localhost:${FRONTEND_PORT_VAL}/setup and sign in with the Super Admin account above."
+  echo "  1. Open http://localhost:${FRONTEND_PORT_VAL}/setup in your browser to create your Super Admin account and finish onboarding."
   echo "  2. Follow live dev logs: ./dev.sh logs"
   echo "  3. Stop dev stack:       ./dev.sh stop"
 else
-  echo "  1. Open http://localhost:${PROXY_HTTP_PORT_VAL}/setup and sign in with the Super Admin account above."
+  echo "  1. Open http://localhost:${PROXY_HTTP_PORT_VAL}/setup in your browser to create your Super Admin account and finish onboarding."
   echo "  2. Check container status: docker compose ps"
   echo "  3. Follow logs:            docker compose logs -f"
   echo "  4. Stop stack:             docker compose down"

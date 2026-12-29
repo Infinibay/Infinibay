@@ -72,6 +72,7 @@ done
 mkdir -p "${STAGE_DIR}/scripts"
 cp -a "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" "${STAGE_DIR}/scripts/"
 [[ -e "${ROOT_DIR}/scripts/release.sh" ]] && cp -a "${ROOT_DIR}/scripts/release.sh" "${STAGE_DIR}/scripts/"
+[[ -e "${ROOT_DIR}/scripts/build-from-source.sh" ]] && cp -a "${ROOT_DIR}/scripts/build-from-source.sh" "${STAGE_DIR}/scripts/"
 
 if [[ -d "${ROOT_DIR}/docs" ]]; then
   mkdir -p "${STAGE_DIR}/docs"
@@ -146,6 +147,7 @@ chmod +x \
   "${STAGE_DIR}/infinibay-support-bundle.sh" \
   "${STAGE_DIR}/scripts/generate-gpu-overlay.sh" \
   "${STAGE_DIR}/scripts/release.sh" \
+  "${STAGE_DIR}/scripts/build-from-source.sh" \
   "${STAGE_DIR}"/infinigpu/scripts/*.sh 2>/dev/null || true
 
 # Safety verification: make sure zero .git dirs and zero .env secrets slipped in

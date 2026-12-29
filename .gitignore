@@ -34,3 +34,4 @@ CLAUDE.md
 VP_VULKANINFO_*.json
 *.log
 .DS_Store
+.build-tools/

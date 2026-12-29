@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.1.5",
+  "release": "0.1.6",
   "channel": "beta",
-  "released_at": "2026-12-29T00:37:48Z",
+  "released_at": "2026-12-29T03:02:10Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
@@ -17,8 +17,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.27.0 <0.28.0",
-      "tag": "v0.27.3",
-      "commit": "43c1cea"
+      "tag": "v0.27.4",
+      "commit": "40e2ebf"
     },
     "core": {
       "repo": "https://github.com/Infinibay/core.git",
@@ -36,8 +36,8 @@
       "manifest_file": "package.json",
       "submodules": true,
       "compat": ">=0.18.1 <0.19.0",
-      "tag": "v0.18.5",
-      "commit": "a6c18ce"
+      "tag": "v0.18.6",
+      "commit": "d01c1b1"
     },
     "agent": {
       "repo": "https://github.com/Infinibay/agent.git",

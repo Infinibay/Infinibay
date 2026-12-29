@@ -1,6 +1,7 @@
-# Optional GPU override for hyperconverged HA nodes (Control Plane + Compute Agent).
-# Attaches GPU devices and infinigpu-host to the dedicated `compute-agent` service
-# (keeping `backend` isolated as Control Plane only, without /dev/kvm or QEMU).
+# Optional multi-vendor GPU override for hyperconverged HA nodes (Control Plane + Compute Agent).
+# Vendor-agnostic base: works on NVIDIA, AMD (RADV/VCN), and Intel (ANV/QSV).
+# Attaches GPU devices, InfiniGPU, Helios, and Hyperion to the dedicated `compute-agent` service
+# (keeping `backend` isolated as Control Plane only, without /dev/kvm).
 #
 # Usage (hyperconverged HA + GPU):
 #   docker compose --profile compute -f docker-compose.yml -f docker-compose.ha.yml -f ha/docker-compose.compute-gpu.yml up -d
@@ -8,21 +9,12 @@
 # Note: For standalone Compute-only nodes, use:
 #   docker compose -f docker-compose.compute.yml -f docker-compose.gpu.yml up -d
 
-x-nvidia-devices: &nvidia-devices
-  - /dev/dri:/dev/dri
-  - /dev/nvidia0:/dev/nvidia0
-  - /dev/nvidia1:/dev/nvidia1
-  - /dev/nvidiactl:/dev/nvidiactl
-  - /dev/nvidia-modeset:/dev/nvidia-modeset
-  - /dev/nvidia-uvm:/dev/nvidia-uvm
-  - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
-
-x-nvidia-volumes: &nvidia-volumes
-  - ./infinigpu/runtime/nvidia-egl:/usr/local/lib/nvidia-egl:ro
-  - /usr/share/glvnd/egl_vendor.d/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/10_nvidia.json:ro
-  - /usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json:/usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json:ro
-  - /usr/share/vulkan/icd.d/nvidia_icd.json:/usr/share/vulkan/icd.d/nvidia_icd.json:ro
+x-compute-gpu-volumes: &compute-gpu-volumes
   - infinigpu_dbus:/run/infinigpu-dbus
+  - helios_shm:/dev/shm/helios
+  - helios_run:/run/helios
+  - hyperion_run:/run/hyperion
+  - hyperion_fb:/dev/shm/hyperion
 
 services:
   compute-agent:
@@ -30,22 +22,31 @@ services:
       - SYS_NICE
     devices:
       - /dev/dri:/dev/dri
-      - /dev/nvidia0:/dev/nvidia0
-      - /dev/nvidia1:/dev/nvidia1
-      - /dev/nvidiactl:/dev/nvidiactl
-      - /dev/nvidia-modeset:/dev/nvidia-modeset
-      - /dev/nvidia-uvm:/dev/nvidia-uvm
-      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
-      - /dev/vhost-net:/dev/vhost-net
-      - /dev/udmabuf:/dev/udmabuf
-    volumes: *nvidia-volumes
+    volumes:
+      - infinigpu_dbus:/run/infinigpu-dbus
+      - helios_shm:/dev/shm/helios
+      - helios_run:/run/helios
+      - hyperion_run:/run/hyperion
+      - hyperion_fb:/dev/shm/hyperion
+      - ./hyperion/build:/usr/local/lib/hyperion:ro
+      - ./helios/target/windows-guest-bundle:/opt/infinibay/helios-guest-win:ro
     ports:
       - "127.0.0.1:5900-5915:5900-5915"
       - "127.0.0.1:6000-6015:6000-6015"
       - "${INFINIGPU_BIND_IP:-0.0.0.0}:9443:9443"
       - "127.0.0.1:9444:9444"
+      - "127.0.0.1:9454:9454"
     environment:
       INFINIGPU_ENABLED: "true"
+      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-hyperion}
+      INFINIBAY_HYPERION_BIN: /usr/local/lib/hyperion/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
+      INFINIGPU_HELIOS_ENABLED: ${INFINIGPU_HELIOS_ENABLED:-true}
+      HELIOS_SHM_DIR: /dev/shm/helios
+      HELIOS_SHM_SIZE_MB: ${HELIOS_SHM_SIZE_MB:-auto}
+      HELIOS_HOST_HTTP_URL: http://127.0.0.1:9454
+      HELIOS_SECRET: ${TOKENKEY}
       INFINIGPU_DBUS_DISPLAY: "true"
       INFINIGPU_DBUS_DIR: /run/infinigpu-dbus
       INFINIGPU_HOST_DBUS_DIR: /run/infinigpu-dbus
@@ -56,10 +57,6 @@ services:
       INFINIGPU_DRI_DIR: /dev/dri
       INFINIGPU_HOST_HTTP_URL: http://127.0.0.1:9444
       INFINIGPU_HOST_ADDR: 127.0.0.1:9443
-      LD_LIBRARY_PATH: /usr/local/lib/nvidia-egl
-      GBM_BACKENDS_PATH: /usr/local/lib/nvidia-egl/gbm
-      __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/nvidia_icd.json
 
   infinigpu-host:
     profiles: ["compute"]
@@ -73,15 +70,66 @@ services:
     depends_on:
       compute-agent:
         condition: service_started
-    devices: *nvidia-devices
-    volumes: *nvidia-volumes
+    devices:
+      - /dev/dri:/dev/dri
+    volumes: *compute-gpu-volumes
     environment:
       INFINIGPU_SECRET: ${TOKENKEY}
       INFINIGPU_HOST_DBUS_DIR: /run/infinigpu-dbus
+      HELIOS_PRESENT_SOCK: /run/helios/present.sock
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
       RUST_LOG: ${INFINIGPU_RUST_LOG:-info,infinigpu_host::dbus_bridge=debug,zbus=warn,tracing=warn}
-      LD_LIBRARY_PATH: /usr/local/lib/nvidia-egl
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/nvidia_icd.json
+    restart: unless-stopped
+
+  helios-host:
+    profiles: ["compute"]
+    build:
+      context: ./helios
+      dockerfile: Dockerfile.host
+    image: infinibay-helios-host:latest
+    container_name: infinibay-helios-host
+    pid: "service:compute-agent"
+    network_mode: "service:compute-agent"
+    security_opt:
+      - seccomp=./helios/packaging/docker/seccomp-helios-host.json
+    depends_on:
+      compute-agent:
+        condition: service_started
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - helios_shm:/dev/shm/helios
+      - helios_run:/run/helios
+      - helios_cache:/var/cache/helios
+    environment:
+      HELIOS_SECRET: ${TOKENKEY}
+      HELIOS_AUTH_SECRET: ${TOKENKEY}
+      HELIOS_CONTROL_BIND: "0.0.0.0:9454"
+      HELIOS_TCP_BIND: ${HELIOS_TCP_BIND:-127.0.0.1:9456}
+      HELIOS_VSOCK_PORT: ${HELIOS_VSOCK_PORT:-9455}
+      HELIOS_REQUIRE_TLS: ${HELIOS_REQUIRE_TLS:-false}
+      HELIOS_SHM_DIR: /dev/shm/helios
+      HELIOS_PRESENT_SOCK: /run/helios/present.sock
+      HELIOS_PIPELINE_CACHE_DIR: /var/cache/helios
+      HELIOS_SANDBOX_MODE: ${HELIOS_SANDBOX_MODE:-in-process}
+      RUST_LOG: ${HELIOS_RUST_LOG:-info}
     restart: unless-stopped
 
 volumes:
   infinigpu_dbus:
+  helios_shm:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${HELIOS_SHM_TMPFS_SIZE:-8g},mode=0750"
+  helios_run:
+  helios_cache:
+  hyperion_run:
+  hyperion_fb:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${HYPERION_FB_TMPFS_SIZE:-1g},mode=0750"

@@ -86,6 +86,8 @@ services:
       INFINIGPU_SECRET: ${TOKENKEY}
       INFINIGPU_HOST_DBUS_DIR: /run/infinigpu-dbus
       HELIOS_PRESENT_SOCK: /run/helios/present.sock
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
       RUST_LOG: ${INFINIGPU_RUST_LOG:-info,infinigpu_host::dbus_bridge=debug,zbus=warn,tracing=warn}
     restart: unless-stopped
 

@@ -20,6 +20,9 @@ services:
       - NET_ADMIN
       - NET_RAW
       - SYS_ADMIN
+    # Allow AF_VSOCK (domain 40) for HyperBus HBus v1.0 and Helios guest agent bridges
+    security_opt:
+      - seccomp=./helios/packaging/docker/seccomp-helios-host.json
     devices:
       - /dev/kvm:/dev/kvm
       - /dev/net/tun:/dev/net/tun
@@ -48,14 +51,41 @@ services:
       INFINIBAY_CORE_DISABLE_SANDBOX: ${INFINIBAY_CORE_DISABLE_SANDBOX:-${INFINIZATION_DISABLE_SANDBOX:-true}}
       INFINIBAY_CERT_DIR: /opt/infinibay/certs
       INFINIBAY_ISO_DIR: /opt/infinibay/iso
+      # Hyperion pure-KVM VMM is the default hypervisor across all compute nodes
+      INFINIBAY_HYPERVISOR: ${INFINIBAY_HYPERVISOR:-hyperion}
+      INFINIBAY_HYPERION_BIN: /usr/local/lib/hyperion/hyperion
+      INFINIBAY_HYPERION_RUN_DIR: /run/hyperion
+      INFINIBAY_HYPERION_FB_DIR: /dev/shm/hyperion
     volumes:
       - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/disks:/var/lib/infinibay/disks
       - ${INFINIBAY_SHARED_STORAGE:?INFINIBAY_SHARED_STORAGE must be set in .env}/iso:/opt/infinibay/iso:ro
+      - ./agent/prebuilt:/usr/local/share/infinibay/agent:ro
+      - ./hyperion/build:/usr/local/lib/hyperion:ro
+      - hyperion_run:/run/hyperion
+      - hyperion_fb:/dev/shm/hyperion
       - infinibay_agent_certs:/opt/infinibay/certs
       - infinibay_core_runtime:/var/lib/infinibay/runtime
-    command: ["sh", "-c", "mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids /opt/infinibay/certs && exec node dist/agent/heartbeat-agent.js"]
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids /opt/infinibay/certs /opt/infinibay/agent && \
+        if [ -d /usr/local/share/infinibay/agent/binaries ]; then
+          cp -ru /usr/local/share/infinibay/agent/. /opt/infinibay/agent/ 2>/dev/null || cp -r /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
+          if [ -x /opt/infinibay/agent/binaries/linux/hyperbus-bridge ]; then
+            ln -sf /opt/infinibay/agent/binaries/linux/hyperbus-bridge /usr/local/bin/hyperbus-bridge
+          fi
+        fi && \
+        exec node dist/agent/heartbeat-agent.js
     restart: unless-stopped
 
 volumes:
   infinibay_agent_certs:
   infinibay_core_runtime:
+  hyperion_run:
+  hyperion_fb:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=${HYPERION_FB_TMPFS_SIZE:-1g},mode=0750"

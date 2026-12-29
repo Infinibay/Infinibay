@@ -75,6 +75,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 4000
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       INFINIBAY_CLUSTER_MODE: ${INFINIBAY_CLUSTER_MODE:-single}
       INFINIBAY_NODE_ROLE: ${INFINIBAY_NODE_ROLE:-all-in-one}
       INFINIBAY_NODE_NAME: ${INFINIBAY_NODE_NAME:-infinibay-master}
