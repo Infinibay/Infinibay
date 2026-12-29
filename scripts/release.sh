@@ -444,6 +444,7 @@ def cmd_fetch():
             hbin = root / "hyperion" / "build" / "hyperion"
             if hbin.is_file():
                 hbin.chmod(0o755)
+            (root / ".prebuilt-version").write_text(f"{manifest['release']}\n")
             print("  [OK] Prebuilt runtime artifacts extracted (agent, hyperion, helios guest drivers)")
         else:
             tmp_bundle.unlink(missing_ok=True)

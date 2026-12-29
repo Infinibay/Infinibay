@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PATH="${PATH}:/usr/sbin:/sbin"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CURRENT_USER="${USER:-$(id -un)}"
 ENV_FILE="${ROOT_DIR}/.env"
 ENV_EXAMPLE="${ROOT_DIR}/.env.example"
 RELEASE_MANIFEST="${ROOT_DIR}/release-manifest.json"
@@ -322,7 +324,62 @@ install_system_packages() {
       ;;
     pacman)
       # shellcheck disable=SC2086
-      run_root pacman -Sy --noconfirm --needed $pacman_pkgs
+      run_root pacman -S --noconfirm --needed $pacman_pkgs
+      ;;
+  esac
+}
+
+install_docker_engine() {
+  if [[ -z "$PKG_MANAGER" ]]; then
+    warn "No supported package manager detected (apt/dnf/pacman). Please install Docker Engine manually."
+    return 1
+  fi
+  if ! confirm_prompt "Missing docker. Install it now?" "Y"; then
+    warn "Skipped installing docker."
+    return 1
+  fi
+  case "$PKG_MANAGER" in
+    apt)
+      if [[ "$APT_UPDATED" != "true" ]]; then
+        run_root apt-get update -qq
+        APT_UPDATED=true
+      fi
+      run_root apt-get install -y docker.io
+      ;;
+    dnf)
+      run_root dnf install -y docker-ce docker-ce-cli containerd.io \
+        || run_root dnf install -y moby-engine
+      ;;
+    pacman)
+      run_root pacman -S --noconfirm --needed docker docker-compose docker-buildx
+      ;;
+  esac
+}
+
+install_docker_compose_v2() {
+  if [[ -z "$PKG_MANAGER" ]]; then
+    warn "No supported package manager detected (apt/dnf/pacman). Please install Docker Compose v2 manually."
+    return 1
+  fi
+  if ! confirm_prompt "Missing docker compose (v2 plugin). Install it now?" "Y"; then
+    warn "Skipped installing docker compose (v2 plugin)."
+    return 1
+  fi
+  case "$PKG_MANAGER" in
+    apt)
+      if [[ "$APT_UPDATED" != "true" ]]; then
+        run_root apt-get update -qq
+        APT_UPDATED=true
+      fi
+      run_root apt-get install -y docker-compose-plugin \
+        || run_root apt-get install -y docker-compose-v2 docker-buildx
+      ;;
+    dnf)
+      run_root dnf install -y docker-compose-plugin \
+        || run_root dnf install -y moby-engine docker-compose
+      ;;
+    pacman)
+      run_root pacman -S --noconfirm --needed docker docker-compose docker-buildx
       ;;
   esac
 }
@@ -369,9 +426,11 @@ if [[ -z "$DO_BUILD" ]]; then
 fi
 
 # Auto-enable GPU mode (InfiniGPU + Helios) whenever a hardware GPU is present,
-# unless --no-gpu was passed. Prompt in interactive mode; default ON in -y / non-interactive mode.
-if [[ "$GPU_EXPLICIT" != "true" ]]; then
-  if command -v nvidia-smi >/dev/null 2>&1 || ls /dev/dri/renderD* >/dev/null 2>&1; then
+# unless --no-gpu was passed or joining as a quorum witness node.
+if [[ "$HA_ROLE" == "witness" ]]; then
+  USE_GPU=false
+elif [[ "$GPU_EXPLICIT" != "true" ]]; then
+  if [[ -d /dev/dri ]] && (ls /dev/dri/renderD* >/dev/null 2>&1 || nvidia-smi -L >/dev/null 2>&1); then
     if [[ "$AUTO_YES" != "true" && -t 0 ]]; then
       if confirm_prompt "Hardware GPU detected. Enable InfiniGPU + Helios GPU acceleration (--gpu)?" "Y"; then
         USE_GPU=true
@@ -383,7 +442,47 @@ if [[ "$GPU_EXPLICIT" != "true" ]]; then
   fi
 fi
 
-# Initial Super Admin credentials:
+echo ""
+echo -e "${C_BOLD}==> Infinibay v${INFINIBAY_RELEASE_VERSION} | Mode: ${MODE^^} | GPU: ${USE_GPU} | Build: ${DO_BUILD}${C_RESET}"
+echo ""
+
+# ---------------------------------------------------------------------------
+# Step 1: Comprehensive Prerequisite Checker
+# ---------------------------------------------------------------------------
+echo "==> 1/7 Checking host prerequisites..."
+detect_pkg_manager
+
+# Determine whether scripts/release.sh fetch will be needed so git/python3 are checked first
+NEED_RELEASE_FETCH=false
+if [[ -f "$RELEASE_MANIFEST" && -x "${ROOT_DIR}/scripts/release.sh" ]]; then
+  if [[ "$DO_FETCH" == "true" || ! -d "${ROOT_DIR}/backend" || ! -d "${ROOT_DIR}/frontend" || ! -d "${ROOT_DIR}/core" ]]; then
+    NEED_RELEASE_FETCH=true
+  fi
+fi
+
+# 1a. curl, openssl (and git, python3 when release.sh fetch or source build is needed)
+REQUIRED_TOOLS=("curl:curl:curl:curl" "openssl:openssl:openssl:openssl")
+if [[ "$NEED_RELEASE_FETCH" == "true" ]]; then
+  REQUIRED_TOOLS+=("git:git:git:git" "python3:python3:python3:python")
+elif [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
+  REQUIRED_TOOLS+=("git:git:git:git")
+fi
+
+for pair in "${REQUIRED_TOOLS[@]}"; do
+  IFS=':' read -r bin apt_p dnf_p pac_p <<< "$pair"
+  if command -v "$bin" >/dev/null 2>&1; then
+    ok "${bin} available"
+  else
+    install_system_packages "$bin" "$apt_p" "$dnf_p" "$pac_p" || true
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      err "Required tool '${bin}' is still missing. Please install it and re-run."
+      exit 1
+    fi
+    ok "${bin} installed"
+  fi
+done
+
+# Initial Super Admin credentials (generated only after openssl is verified above):
 # By default, the Super Admin account is created in the browser at /setup (no redundant CLI prompt).
 # Headless/CI automation can still pre-seed an admin explicitly via --admin-email / --admin-password.
 if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
@@ -398,12 +497,8 @@ if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
   fi
 fi
 
-echo ""
-echo -e "${C_BOLD}==> Infinibay v${INFINIBAY_RELEASE_VERSION} | Mode: ${MODE^^} | GPU: ${USE_GPU} | Build: ${DO_BUILD}${C_RESET}"
-echo ""
-
 # Sync component repositories from release-manifest.json if requested or missing
-if [[ -f "$RELEASE_MANIFEST" && -x "${ROOT_DIR}/scripts/release.sh" ]]; then
+if [[ "$NEED_RELEASE_FETCH" == "true" ]]; then
   if [[ "$DO_FETCH" == "true" ]]; then
     info "Syncing component repositories to exact tags from release-manifest.json..."
     "${ROOT_DIR}/scripts/release.sh" fetch
@@ -417,32 +512,11 @@ if [[ -f "$RELEASE_MANIFEST" && -x "${ROOT_DIR}/scripts/release.sh" ]]; then
   fi
 fi
 
-# ---------------------------------------------------------------------------
-# Step 1: Comprehensive Prerequisite Checker
-# ---------------------------------------------------------------------------
-echo "==> 1/7 Checking host prerequisites..."
-detect_pkg_manager
-
-# 1a. curl & openssl
-for pair in "curl:curl:curl:curl" "openssl:openssl:openssl:openssl"; do
-  IFS=':' read -r bin apt_p dnf_p pac_p <<< "$pair"
-  if command -v "$bin" >/dev/null 2>&1; then
-    ok "${bin} available"
-  else
-    install_system_packages "$bin" "$apt_p" "$dnf_p" "$pac_p" || true
-    if ! command -v "$bin" >/dev/null 2>&1; then
-      err "Required tool '${bin}' is still missing. Please install it and re-run."
-      exit 1
-    fi
-    ok "${bin} installed"
-  fi
-done
-
 # 1b. Docker Engine
 if command -v docker >/dev/null 2>&1; then
   ok "docker available ($(docker --version 2>/dev/null | head -n1))"
 else
-  install_system_packages "docker" "docker.io" "docker" "docker" || true
+  install_docker_engine || true
   if ! command -v docker >/dev/null 2>&1; then
     err "Required tool 'docker' is missing. Install Docker Engine and re-run."
     exit 1
@@ -457,7 +531,7 @@ fi
 if docker compose version >/dev/null 2>&1; then
   ok "docker compose v2 available ($(docker compose version --short 2>/dev/null || echo 'v2'))"
 else
-  install_system_packages "docker compose (v2 plugin)" "docker-compose-plugin" "docker-compose-plugin" "docker-compose" || true
+  install_docker_compose_v2 || true
   if ! docker compose version >/dev/null 2>&1; then
     err "'docker compose' v2 plugin is not available. Please install it and re-run."
     exit 1
@@ -468,11 +542,11 @@ fi
 # 1d. Docker daemon reachability & user group membership
 DOCKER_CMD=(docker)
 if ! docker info >/dev/null 2>&1; then
-  if [[ $EUID -ne 0 ]] && ! id -nG "$USER" 2>/dev/null | grep -qw docker; then
-    warn "User '$USER' is not in the 'docker' group."
-    if confirm_prompt "Add '$USER' to the 'docker' group now?" "Y"; then
-      run_root usermod -aG docker "$USER" || true
-      warn "Added '$USER' to 'docker'. You will need to log out and back in for it to apply without sudo."
+  if [[ $EUID -ne 0 ]] && ! id -nG "$CURRENT_USER" 2>/dev/null | grep -qw docker; then
+    warn "User '${CURRENT_USER}' is not in the 'docker' group."
+    if confirm_prompt "Add '${CURRENT_USER}' to the 'docker' group now?" "Y"; then
+      run_root usermod -aG docker "$CURRENT_USER" || true
+      warn "Added '${CURRENT_USER}' to 'docker'. You will need to log out and back in for it to apply without sudo."
     fi
   fi
   if run_root docker info >/dev/null 2>&1; then
@@ -487,18 +561,18 @@ fi
 # 1e. KVM & kvm group
 if [[ -e /dev/kvm ]]; then
   ok "/dev/kvm available"
-  if [[ $EUID -ne 0 ]] && getent group kvm >/dev/null 2>&1 && ! id -nG "$USER" 2>/dev/null | grep -qw kvm; then
-    warn "User '$USER' is not in the 'kvm' group."
-    if confirm_prompt "Add '$USER' to the 'kvm' group now?" "Y"; then
-      run_root usermod -aG kvm "$USER" || true
-      ok "Added '$USER' to 'kvm' group (re-login recommended)."
+  if [[ $EUID -ne 0 ]] && getent group kvm >/dev/null 2>&1 && ! id -nG "$CURRENT_USER" 2>/dev/null | grep -qw kvm; then
+    warn "User '${CURRENT_USER}' is not in the 'kvm' group."
+    if confirm_prompt "Add '${CURRENT_USER}' to the 'kvm' group now?" "Y"; then
+      run_root usermod -aG kvm "$CURRENT_USER" || true
+      ok "Added '${CURRENT_USER}' to 'kvm' group (re-login recommended)."
     fi
   fi
 else
   warn "/dev/kvm does not exist. VMs will run without KVM hardware acceleration (enable VT-x/AMD-V in BIOS)."
 fi
 
-# 1f. Required & optional kernel modules (tun, br_netfilter; plus vhost/udmabuf when --gpu)
+# 1f. Required & optional kernel modules (tun, br_netfilter, vhost_net, vhost_vsock; plus udmabuf when --gpu)
 load_kernel_module() {
   local mod="$1"
   local dev_check="${2:-}"
@@ -521,7 +595,7 @@ load_kernel_module() {
     elif sudo -n modprobe "$mod" 2>/dev/null; then
       ok "kernel module ${mod} loaded"
       return 0
-    elif [[ -t 0 && "$AUTO_YES" != "true" ]]; then
+    elif [[ -t 0 ]]; then
       if confirm_prompt "Kernel module '${mod}' is not loaded. Load it now with sudo?" "Y"; then
         if sudo modprobe "$mod"; then
           ok "kernel module ${mod} loaded"
@@ -537,9 +611,11 @@ load_kernel_module() {
 
 load_kernel_module "tun" "/dev/net/tun" "Run 'sudo modprobe tun' so VMs can attach TAP networking."
 load_kernel_module "br_netfilter" "" "Run 'sudo modprobe br_netfilter' if department networks require DHCP."
+load_kernel_module "vhost_net" "/dev/vhost-net" "Optional: VM virtio-net will fall back to userspace."
+load_kernel_module "vhost_vsock" "/dev/vhost-vsock" "Optional: HyperBus/Helios AF_VSOCK transport requires vhost_vsock."
 
 # 1g. Optional GPU detection & multi-vendor overlay generation (NVIDIA / AMD / Intel)
-if command -v nvidia-smi >/dev/null 2>&1; then
+if nvidia-smi -L >/dev/null 2>&1; then
   GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 || echo 'NVIDIA GPU')"
   ok "NVIDIA GPU detected: ${GPU_NAME}"
 elif ls /dev/dri/renderD* >/dev/null 2>&1; then
@@ -557,20 +633,20 @@ if [[ "$USE_GPU" == "true" ]]; then
     exit 1
   fi
 
-  load_kernel_module "vhost_net" "/dev/vhost-net" "Optional: VM virtio-net will fall back to userspace."
-  load_kernel_module "vhost_vsock" "/dev/vhost-vsock" "Optional: HyperBus/Helios AF_VSOCK transport requires vhost_vsock."
   load_kernel_module "udmabuf" "/dev/udmabuf" "Optional: VirGL Venus blob resources use /dev/udmabuf when available."
 
-  if [[ -x "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" ]]; then
-    info "Generating host-specific multi-vendor GPU overlay (docker-compose.gpu.local.yml)..."
-    "${ROOT_DIR}/scripts/generate-gpu-overlay.sh"
-    if [[ -c /dev/nvidiactl ]]; then
-      ok "Generated NVIDIA GPU overlay and staged host NVIDIA libraries"
+  if [[ "$HA_MODE" != "true" ]]; then
+    if [[ -x "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" ]]; then
+      info "Generating host-specific multi-vendor GPU overlay (docker-compose.gpu.local.yml)..."
+      "${ROOT_DIR}/scripts/generate-gpu-overlay.sh"
+      if [[ -c /dev/nvidiactl ]]; then
+        ok "Generated NVIDIA GPU overlay and staged host NVIDIA libraries"
+      else
+        ok "Generated Mesa/DRM (AMD/Intel) GPU overlay"
+      fi
     else
-      ok "Generated Mesa/DRM (AMD/Intel) GPU overlay"
+      warn "scripts/generate-gpu-overlay.sh not found; GPU overlay will use defaults."
     fi
-  else
-    warn "scripts/generate-gpu-overlay.sh not found; GPU overlay will use defaults."
   fi
 
   # Optional workstation udev rules for native infinigpu-client USB redirection
@@ -602,8 +678,8 @@ write_env_key_literal() {
   local key="$1"
   local val="$2"
   local tmp="${ENV_FILE}.tmp.$$"
-  awk -v k="$key" -v v="$val" '
-    BEGIN { replaced = 0 }
+  VAL="$val" awk -v k="$key" '
+    BEGIN { replaced = 0; v = ENVIRON["VAL"] }
     $0 ~ "^[[:space:]]*" k "=" {
       if (!replaced) {
         print k "=" v
@@ -790,6 +866,9 @@ ensure_env_key "PROXY_HTTP_PORT" "8080"
 ensure_env_key "PROXY_HTTPS_PORT" "8443"
 ensure_env_key "INFINIBAY_SITE_ADDRESS" ":8080"
 
+ORIG_PROXY_HTTP_PORT="$(read_env_val PROXY_HTTP_PORT 8080)"
+ORIG_FRONTEND_PORT="$(read_env_val FRONTEND_PORT 3000)"
+
 if [[ "$HA_MODE" != "true" ]]; then
   resolve_free_port "PROXY_HTTP_PORT" "8080" "infinibay-proxy" "Caddy HTTP proxy"
   resolve_free_port "PROXY_HTTPS_PORT" "8443" "infinibay-proxy" "Caddy HTTPS proxy"
@@ -813,6 +892,194 @@ ensure_env_key "FRONTEND_URL" "http://localhost:${PROXY_HTTP_PORT_VAL}"
 ensure_env_key "NEXT_PUBLIC_BACKEND_HOST" ""
 ensure_env_key "NEXT_PUBLIC_GRAPHQL_API_URL" "/graphql"
 ensure_env_key "INFINIBAY_AGENT_PORT" "9445"
+
+# If resolve_free_port shifted PROXY_HTTP_PORT or FRONTEND_PORT, keep ALLOWED_ORIGINS
+# and FRONTEND_URL synchronized with the resolved host ports.
+if [[ "$HA_MODE" != "true" && ("$PROXY_HTTP_PORT_VAL" != "$ORIG_PROXY_HTTP_PORT" || "$FRONTEND_PORT_VAL" != "$ORIG_FRONTEND_PORT") ]]; then
+  CUR_ORIGINS="$(read_env_val ALLOWED_ORIGINS "")"
+  MERGED_ORIGINS="$CUR_ORIGINS"
+  IFS=',' read -r -a _def_origins <<< "$DEFAULT_ORIGINS"
+  for _orig in "${_def_origins[@]}"; do
+    [[ -z "$_orig" ]] && continue
+    if [[ ",${MERGED_ORIGINS}," != *",${_orig},"* ]]; then
+      MERGED_ORIGINS="${MERGED_ORIGINS:+${MERGED_ORIGINS},}${_orig}"
+    fi
+  done
+  if [[ "$MERGED_ORIGINS" != "$CUR_ORIGINS" ]]; then
+    upsert_env_key "ALLOWED_ORIGINS" "$MERGED_ORIGINS"
+    info "Updated ALLOWED_ORIGINS for resolved host ports (${FRONTEND_PORT_VAL}/${PROXY_HTTP_PORT_VAL})."
+  fi
+  if [[ "$PROXY_HTTP_PORT_VAL" != "$ORIG_PROXY_HTTP_PORT" ]]; then
+    CUR_FRONTEND_URL="$(read_env_val FRONTEND_URL "")"
+    if [[ -z "$CUR_FRONTEND_URL" \
+       || "$CUR_FRONTEND_URL" == "http://localhost:${ORIG_PROXY_HTTP_PORT}" \
+       || "$CUR_FRONTEND_URL" == "http://127.0.0.1:${ORIG_PROXY_HTTP_PORT}" \
+       || "$CUR_FRONTEND_URL" == "http://${HOST_LAN_IP}:${ORIG_PROXY_HTTP_PORT}" ]]; then
+      UPDATED_FRONTEND_URL="${CUR_FRONTEND_URL%:${ORIG_PROXY_HTTP_PORT}}:${PROXY_HTTP_PORT_VAL}"
+      [[ -z "$CUR_FRONTEND_URL" ]] && UPDATED_FRONTEND_URL="http://localhost:${PROXY_HTTP_PORT_VAL}"
+      upsert_env_key "FRONTEND_URL" "$UPDATED_FRONTEND_URL"
+      info "Updated FRONTEND_URL to ${UPDATED_FRONTEND_URL}."
+    fi
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Runtime Bind-Mount Directories, Source Build & Prebuilt Artifact Bundle
+# (Runs for BOTH single-node and HA deployments before branching)
+# ---------------------------------------------------------------------------
+mkdir -p \
+  "${ROOT_DIR}/agent/prebuilt" \
+  "${ROOT_DIR}/hyperion/build" \
+  "${ROOT_DIR}/helios/target/windows-guest-bundle"
+
+PREBUILT_STAMP_FILE="${ROOT_DIR}/.prebuilt-version"
+REL_VER=""
+if [[ -f "${ROOT_DIR}/VERSION" ]]; then
+  REL_VER="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+fi
+
+# Optional full from-source compilation (Demantoid -> Hyperion -> Agent -> Helios Linux guest)
+if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
+  if [[ -x "${ROOT_DIR}/scripts/build-from-source.sh" ]]; then
+    info "Building native runtime components from source (Demantoid, Hyperion, Agent, Helios guest)..."
+    "${ROOT_DIR}/scripts/build-from-source.sh" --all
+    printf '%s\n' "${REL_VER:-$INFINIBAY_RELEASE_VERSION}" > "$PREBUILT_STAMP_FILE"
+  else
+    err "scripts/build-from-source.sh not found."
+    exit 1
+  fi
+fi
+
+# Auto-fetch prebuilt runtime bundle (Infinibay Agent binaries/scripts, Hyperion VMM,
+# Helios Linux/Windows guest GPU ICDs) for git-clone installs or version upgrades.
+INSTALLED_PREBUILT_VER=""
+if [[ -f "$PREBUILT_STAMP_FILE" ]]; then
+  INSTALLED_PREBUILT_VER="$(tr -d '[:space:]' < "$PREBUILT_STAMP_FILE")"
+fi
+
+NEED_PREBUILT="false"
+if [[ "$HA_ROLE" != "witness" ]]; then
+  if [[ ! -x "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent" \
+     || ! -f "${ROOT_DIR}/agent/prebuilt/install/install-linux.sh" \
+     || ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+    NEED_PREBUILT="true"
+  fi
+  if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" ]]; then
+    NEED_PREBUILT="true"
+  fi
+  if [[ "$IS_UPGRADE" == "true" && "$DO_BUILD_FROM_SOURCE" != "true" ]]; then
+    NEED_PREBUILT="true"
+  elif [[ -n "$REL_VER" && "$INSTALLED_PREBUILT_VER" != "$REL_VER" ]]; then
+    NEED_PREBUILT="true"
+  fi
+fi
+
+if [[ "$NEED_PREBUILT" == "true" && -n "$REL_VER" ]]; then
+  PREBUILT_ARCH="$(uname -m)"
+  PREBUILT_URL="https://github.com/Infinibay/Infinibay/releases/download/v${REL_VER}/infinibay-v${REL_VER}-prebuilt-linux-${PREBUILT_ARCH}.tar.gz"
+  info "Fetching prebuilt runtime artifacts (Agent, Hyperion VMM, Helios guest drivers) for v${REL_VER}..."
+  PREBUILT_TMP="${ROOT_DIR}/.infinibay-prebuilt.tar.gz.tmp"
+  if curl -fsSL --connect-timeout 15 --retry 2 -o "$PREBUILT_TMP" "$PREBUILT_URL"; then
+    tar -xzf "$PREBUILT_TMP" -C "${ROOT_DIR}"
+    rm -f "$PREBUILT_TMP"
+    [[ -f "${ROOT_DIR}/hyperion/build/hyperion" ]] && chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
+    printf '%s\n' "$REL_VER" > "$PREBUILT_STAMP_FILE"
+    ok "Prebuilt runtime artifacts installed for v${REL_VER}"
+  else
+    rm -f "$PREBUILT_TMP"
+    warn "Could not download prebuilt bundle from ${PREBUILT_URL}; continuing with local files."
+  fi
+fi
+
+if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+  upsert_env_key "INFINIBAY_HYPERVISOR" "hyperion"
+else
+  ensure_env_key "INFINIBAY_HYPERVISOR" "qemu"
+fi
+
+# Generate a small host-device overlay for non-GPU deployments so VMs still get
+# /dev/vhost-vsock (HyperBus guest agent) and /dev/vhost-net when present on host,
+# without hard-failing on hosts that lack those device nodes.
+generate_host_device_overlay() {
+  local svc="$1"
+  local out_file="$2"
+  local devs=()
+  local dev
+  for dev in /dev/vhost-net /dev/vhost-vsock; do
+    if [[ -c "$dev" ]]; then
+      devs+=("$dev")
+    fi
+  done
+  if [[ ${#devs[@]} -eq 0 ]]; then
+    rm -f "$out_file"
+    return 1
+  fi
+  local tmp="${out_file}.tmp.$$"
+  {
+    echo "# Auto-generated by infinibay-init.sh — optional host vhost devices for non-GPU mode."
+    echo "services:"
+    echo "  ${svc}:"
+    echo "    devices:"
+    for dev in "${devs[@]}"; do
+      echo "      - ${dev}:${dev}"
+    done
+  } > "$tmp"
+  mv "$tmp" "$out_file"
+  return 0
+}
+
+# Seed RBAC roles, Default department, /setup wizard (and optional explicit Super Admin).
+# Passes all -e variables inline so `sudo docker` env_reset never strips them.
+seed_initial_database() {
+  local compose_args=("$@")
+  local existing_users="-1"
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    existing_users="$("${DOCKER_CMD[@]}" compose "${compose_args[@]}" exec -T backend node -e '
+      const { PrismaClient } = require("@prisma/client");
+      const p = new PrismaClient();
+      p.user.count().then((c) => { console.log(c); return p.$disconnect(); }).catch(() => { console.log(-1); process.exit(0); });
+    ' 2>/dev/null | tr -d '\r\n' | grep -Eo '^-?[0-9]+$' | tail -n1 || echo "-1")"
+    if [[ "$existing_users" =~ ^[0-9]+$ ]]; then
+      break
+    fi
+    sleep 2
+  done
+
+  if [[ "$existing_users" == "0" ]]; then
+    if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
+      local allow_weak_val="0"
+      [[ "$ADMIN_ALLOW_WEAK" == "true" ]] && allow_weak_val="1"
+      info "Empty database detected — seeding Super Admin (${ADMIN_EMAIL}), RBAC roles, Default department, and /setup..."
+      if "${DOCKER_CMD[@]}" compose "${compose_args[@]}" exec -T \
+           -e "DEFAULT_ADMIN_EMAIL=${ADMIN_EMAIL}" \
+           -e "DEFAULT_ADMIN_PASSWORD=${ADMIN_PASSWORD}" \
+           -e "DEFAULT_ADMIN_FIRST_NAME=${ADMIN_FIRST_NAME}" \
+           -e "DEFAULT_ADMIN_LAST_NAME=${ADMIN_LAST_NAME}" \
+           -e "ALLOW_WEAK_ADMIN_PASSWORD=${allow_weak_val}" \
+           backend npm run seed; then
+        SEED_RAN=true
+        ok "Initial Super Admin (${ADMIN_EMAIL}), roles, Default department, and /setup wizard initialized"
+      else
+        warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec backend npm run seed"
+      fi
+    else
+      info "Empty database detected — seeding RBAC roles, Default department, and opening /setup wizard..."
+      if "${DOCKER_CMD[@]}" compose "${compose_args[@]}" exec -T \
+           -e "SKIP_ADMIN_SEED=1" \
+           backend npm run seed; then
+        SEED_RAN=true
+        ok "Roles, Default department, and /setup wizard initialized (create your Super Admin in the browser at /setup)"
+      else
+        warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec -e SKIP_ADMIN_SEED=1 backend npm run seed"
+      fi
+    fi
+  elif [[ "$existing_users" =~ ^[1-9][0-9]*$ ]]; then
+    ok "Database already initialized (${existing_users} user(s) present); preserving existing accounts"
+  else
+    warn "Could not verify user count inside backend; skipping automatic seed."
+  fi
+}
 
 # ---------------------------------------------------------------------------
 # HA Deployment Branch (when --ha is passed; 1-node mode skips this entirely)
@@ -927,6 +1194,7 @@ if [[ "$HA_MODE" == "true" ]]; then
       if [[ -z "$HA_ETCD_PEERS" ]]; then
         ETCD_SEED_EP="http://${PRIMARY_NODE_IP:-${HA_VIP}}:2379"
         info "Registering etcd member '${HA_NODE_NAME}' (http://${HA_NODE_IP}:2380) against ${ETCD_SEED_EP}..."
+        ADD_OUT=""
         ADD_OUT="$("${DOCKER_CMD[@]}" run --rm --network host quay.io/coreos/etcd:v3.5.17 \
           etcdctl --endpoints="${ETCD_SEED_EP}" member add "${HA_NODE_NAME}" --peer-urls="http://${HA_NODE_IP}:2380" 2>&1)" || {
             warn "etcdctl member add returned non-zero (member may already exist): ${ADD_OUT}"
@@ -992,6 +1260,28 @@ if [[ "$HA_MODE" == "true" ]]; then
       if [[ "$USE_GPU" == "true" ]]; then
         HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/ha/docker-compose.compute-gpu.yml")
         COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:ha/docker-compose.compute-gpu.yml"
+        if [[ -x "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" ]]; then
+          info "Generating host-specific multi-vendor GPU overlay for HA compute-agent (docker-compose.gpu.local.yml)..."
+          "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" --service compute-agent --out "${ROOT_DIR}/docker-compose.gpu.local.yml"
+          HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.gpu.local.yml")
+          COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.gpu.local.yml"
+          if [[ -c /dev/nvidiactl ]]; then
+            ok "Generated NVIDIA GPU overlay for compute-agent and staged host NVIDIA libraries"
+          else
+            ok "Generated Mesa/DRM (AMD/Intel) GPU overlay for compute-agent"
+          fi
+        else
+          warn "scripts/generate-gpu-overlay.sh not found; GPU overlay will use defaults."
+        fi
+        upsert_env_key "INFINIGPU_ENABLED" "true"
+        ensure_env_key "INFINIGPU_HELIOS_ENABLED" "true"
+      else
+        upsert_env_key "INFINIGPU_ENABLED" "false"
+        upsert_env_key "INFINIGPU_HELIOS_ENABLED" "false"
+        if generate_host_device_overlay "compute-agent" "${ROOT_DIR}/docker-compose.host.local.yml"; then
+          HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.host.local.yml")
+          COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.host.local.yml"
+        fi
       fi
       if [[ "$HA_WATCHDOG" == "true" ]]; then
         if [[ -e /dev/watchdog ]]; then
@@ -1021,6 +1311,28 @@ if [[ "$HA_MODE" == "true" ]]; then
       if [[ "$USE_GPU" == "true" ]]; then
         HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.gpu.yml")
         COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.gpu.yml"
+        if [[ -x "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" ]]; then
+          info "Generating host-specific multi-vendor GPU overlay for compute node (docker-compose.gpu.local.yml)..."
+          "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" --service backend --out "${ROOT_DIR}/docker-compose.gpu.local.yml"
+          HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.gpu.local.yml")
+          COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.gpu.local.yml"
+          if [[ -c /dev/nvidiactl ]]; then
+            ok "Generated NVIDIA GPU overlay for compute node and staged host NVIDIA libraries"
+          else
+            ok "Generated Mesa/DRM (AMD/Intel) GPU overlay for compute node"
+          fi
+        else
+          warn "scripts/generate-gpu-overlay.sh not found; GPU overlay will use defaults."
+        fi
+        upsert_env_key "INFINIGPU_ENABLED" "true"
+        ensure_env_key "INFINIGPU_HELIOS_ENABLED" "true"
+      else
+        upsert_env_key "INFINIGPU_ENABLED" "false"
+        upsert_env_key "INFINIGPU_HELIOS_ENABLED" "false"
+        if generate_host_device_overlay "backend" "${ROOT_DIR}/docker-compose.host.local.yml"; then
+          HA_COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.host.local.yml")
+          COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.host.local.yml"
+        fi
       fi
       if [[ "$HA_WATCHDOG" == "true" ]]; then
         if [[ -e /dev/watchdog ]]; then
@@ -1040,16 +1352,21 @@ if [[ "$HA_MODE" == "true" ]]; then
     check_legacy_core_volume
   fi
 
-  echo "==> 3/4 Validating HA Docker Compose configuration (role=${HA_ROLE})..."
+  echo "==> 3/5 Validating HA Docker Compose configuration (role=${HA_ROLE})..."
   "${DOCKER_CMD[@]}" compose "${HA_PROFILES[@]}" "${HA_COMPOSE_FILES[@]}" config --quiet
   ok "HA Docker Compose configuration is valid"
 
-  echo "==> 4/4 Starting Infinibay HA services (role=${HA_ROLE})..."
-  UP_ARGS=(up -d)
+  echo "==> 4/5 Starting Infinibay HA services (role=${HA_ROLE})..."
+  UP_ARGS=(up -d --remove-orphans)
   if [[ "$DO_BUILD" == "true" ]]; then
     UP_ARGS+=(--build)
   fi
   "${DOCKER_CMD[@]}" compose "${HA_PROFILES[@]}" "${HA_COMPOSE_FILES[@]}" "${UP_ARGS[@]}"
+
+  if [[ "$HA_ACTION" == "init" ]]; then
+    echo "==> 5/5 Checking initial HA database bootstrap..."
+    seed_initial_database "${HA_PROFILES[@]}" "${HA_COMPOSE_FILES[@]}"
+  fi
 
   echo ""
   echo -e "${C_GREEN}${C_BOLD}Infinibay HA node ready (action=${HA_ACTION}, role=${HA_ROLE}, node=${HA_NODE_NAME}):${C_RESET}"
@@ -1057,6 +1374,16 @@ if [[ "$HA_MODE" == "true" ]]; then
   echo "  Node LAN IP:       ${HA_NODE_IP}"
   echo "  Check cluster:     ./infinibay-cluster.sh status"
   if [[ "$HA_ACTION" == "init" ]]; then
+    if [[ "$SEED_RAN" == "true" && "$ADMIN_EXPLICIT" == "true" ]]; then
+      echo ""
+      echo -e "  ${C_BOLD}Initial Super Admin credentials:${C_RESET}"
+      echo "    Email:    ${ADMIN_EMAIL}"
+      if [[ "$ADMIN_PASSWORD_GENERATED" == "true" ]]; then
+        echo "    Password: ${ADMIN_PASSWORD}  (auto-generated — save this!)"
+      else
+        echo "    Password: (the password you passed via --admin-password)"
+      fi
+    fi
     echo ""
     echo -e "${C_BOLD}Join additional nodes to this HA cluster:${C_RESET}"
     echo "  # Control Plane standby + Compute:"
@@ -1085,61 +1412,11 @@ PROXY_HTTP_PORT_VAL="$(read_env_val PROXY_HTTP_PORT 8080)"
 
 check_legacy_core_volume
 
-# Ensure expected bind-mount directories exist so Docker never creates root-owned dirs
-mkdir -p "${ROOT_DIR}/agent/prebuilt" "${ROOT_DIR}/hyperion/build"
-if [[ "$USE_GPU" == "true" ]]; then
-  mkdir -p "${ROOT_DIR}/helios/target/windows-guest-bundle"
-fi
-
-# Optional full from-source compilation (Demantoid -> Hyperion -> Agent -> Helios Linux guest)
-if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
-  if [[ -x "${ROOT_DIR}/scripts/build-from-source.sh" ]]; then
-    info "Building native runtime components from source (Demantoid, Hyperion, Agent, Helios guest)..."
-    "${ROOT_DIR}/scripts/build-from-source.sh" --all
-  else
-    err "scripts/build-from-source.sh not found."
-    exit 1
-  fi
-fi
-
-# Auto-fetch prebuilt runtime bundle (Infinibay Agent binaries/scripts, Hyperion VMM,
-# Helios Linux/Windows guest GPU ICDs) for git-clone installs where they are not in git.
-NEED_PREBUILT="false"
-if [[ ! -x "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent" \
-   || ! -f "${ROOT_DIR}/agent/prebuilt/install/install-linux.sh" \
-   || ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
-  NEED_PREBUILT="true"
-fi
-if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" ]]; then
-  NEED_PREBUILT="true"
-fi
-if [[ "$NEED_PREBUILT" == "true" && -f "${ROOT_DIR}/VERSION" ]]; then
-  REL_VER="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
-  PREBUILT_ARCH="$(uname -m)"
-  PREBUILT_URL="https://github.com/Infinibay/Infinibay/releases/download/v${REL_VER}/infinibay-v${REL_VER}-prebuilt-linux-${PREBUILT_ARCH}.tar.gz"
-  info "Fetching prebuilt runtime artifacts (Agent, Hyperion VMM, Helios guest drivers) for v${REL_VER}..."
-  PREBUILT_TMP="${ROOT_DIR}/.infinibay-prebuilt.tar.gz.tmp"
-  if curl -fsSL --connect-timeout 15 --retry 2 -o "$PREBUILT_TMP" "$PREBUILT_URL"; then
-    tar -xzf "$PREBUILT_TMP" -C "${ROOT_DIR}"
-    rm -f "$PREBUILT_TMP"
-    [[ -f "${ROOT_DIR}/hyperion/build/hyperion" ]] && chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
-    ok "Prebuilt runtime artifacts installed for v${REL_VER}"
-  else
-    rm -f "$PREBUILT_TMP"
-    warn "Could not download prebuilt bundle from ${PREBUILT_URL}; continuing with local files."
-  fi
-fi
-
 # ---------------------------------------------------------------------------
 # Step 3: Build Compose File List, Persist .env State & Validate
 # ---------------------------------------------------------------------------
 COMPOSE_FILES=(-f "${ROOT_DIR}/docker-compose.yml")
 COMPOSE_FILE_STR="docker-compose.yml"
-if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
-  upsert_env_key "INFINIBAY_HYPERVISOR" "hyperion"
-else
-  ensure_env_key "INFINIBAY_HYPERVISOR" "qemu"
-fi
 if [[ "$USE_GPU" == "true" ]]; then
   COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.gpu.yml")
   COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.gpu.yml"
@@ -1151,6 +1428,11 @@ if [[ "$USE_GPU" == "true" ]]; then
   ensure_env_key "INFINIGPU_HELIOS_ENABLED" "true"
 else
   upsert_env_key "INFINIGPU_ENABLED" "false"
+  upsert_env_key "INFINIGPU_HELIOS_ENABLED" "false"
+  if generate_host_device_overlay "backend" "${ROOT_DIR}/docker-compose.host.local.yml"; then
+    COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.host.local.yml")
+    COMPOSE_FILE_STR="${COMPOSE_FILE_STR}:docker-compose.host.local.yml"
+  fi
 fi
 if [[ "$MODE" == "dev" ]]; then
   COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.dev.yml")
@@ -1166,7 +1448,7 @@ ok "Docker Compose configuration is valid"
 # Step 4: Start Services
 # ---------------------------------------------------------------------------
 echo "==> 4/7 Starting Infinibay services (${MODE} mode)..."
-UP_ARGS=(up -d)
+UP_ARGS=(up -d --remove-orphans)
 if [[ "$DO_BUILD" == "true" ]]; then
   UP_ARGS+=(--build)
 fi
@@ -1188,49 +1470,7 @@ fi
 # Step 5: First-Run Database Seed (Super Admin, Roles, Default Department, /setup)
 # ---------------------------------------------------------------------------
 echo "==> 5/7 Checking initial database bootstrap..."
-EXISTING_USERS="$("${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T backend node -e '
-  const { PrismaClient } = require("@prisma/client");
-  const p = new PrismaClient();
-  p.user.count().then((c) => { console.log(c); return p.$disconnect(); }).catch(() => { console.log(-1); process.exit(0); });
-' 2>/dev/null | tr -d '\r\n' | grep -Eo '^-?[0-9]+$' | tail -n1 || echo "-1")"
-
-if [[ "$EXISTING_USERS" == "0" ]]; then
-  if [[ "$ADMIN_EXPLICIT" == "true" ]]; then
-    info "Empty database detected — seeding Super Admin (${ADMIN_EMAIL}), RBAC roles, Default department, and /setup..."
-    if DEFAULT_ADMIN_EMAIL="$ADMIN_EMAIL" \
-       DEFAULT_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-       DEFAULT_ADMIN_FIRST_NAME="$ADMIN_FIRST_NAME" \
-       DEFAULT_ADMIN_LAST_NAME="$ADMIN_LAST_NAME" \
-       ALLOW_WEAK_ADMIN_PASSWORD="$( [[ "$ADMIN_ALLOW_WEAK" == "true" ]] && echo 1 || echo 0 )" \
-       "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T \
-         -e DEFAULT_ADMIN_EMAIL \
-         -e DEFAULT_ADMIN_PASSWORD \
-         -e DEFAULT_ADMIN_FIRST_NAME \
-         -e DEFAULT_ADMIN_LAST_NAME \
-         -e ALLOW_WEAK_ADMIN_PASSWORD \
-         backend npm run seed; then
-      SEED_RAN=true
-      ok "Initial Super Admin (${ADMIN_EMAIL}), roles, Default department, and /setup wizard initialized"
-    else
-      warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec backend npm run seed"
-    fi
-  else
-    info "Empty database detected — seeding RBAC roles, Default department, and opening /setup wizard..."
-    if SKIP_ADMIN_SEED=1 \
-       "${DOCKER_CMD[@]}" compose "${COMPOSE_FILES[@]}" exec -T \
-         -e SKIP_ADMIN_SEED \
-         backend npm run seed; then
-      SEED_RAN=true
-      ok "Roles, Default department, and /setup wizard initialized (create your Super Admin in the browser at /setup)"
-    else
-      warn "Database seed returned a non-zero exit code. You can retry with: docker compose exec -e SKIP_ADMIN_SEED=1 backend npm run seed"
-    fi
-  fi
-elif [[ "$EXISTING_USERS" =~ ^[1-9][0-9]*$ ]]; then
-  ok "Database already initialized (${EXISTING_USERS} user(s) present); preserving existing accounts"
-else
-  warn "Could not verify user count inside backend; skipping automatic seed."
-fi
+seed_initial_database "${COMPOSE_FILES[@]}"
 
 # ---------------------------------------------------------------------------
 # Step 6: Preflight Check

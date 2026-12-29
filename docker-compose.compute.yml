@@ -39,6 +39,7 @@ services:
       INFINIBAY_MASTER_CN: ${INFINIBAY_CONTROL_PLANE_CN:-infinibay-control-plane}
       INFINIBAY_CLUSTER_MTLS: ${INFINIBAY_CLUSTER_MTLS:-1}
       INFINIBAY_CLUSTER_TOKEN: ${INFINIBAY_CLUSTER_TOKEN:?INFINIBAY_CLUSTER_TOKEN must be set in .env}
+      TOKENKEY: ${TOKENKEY:-}
       INFINIBAY_AGENT_PORT: ${INFINIBAY_AGENT_PORT:-9445}
       HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-10000}
       INFINIBAY_SELF_FENCE_MS: ${INFINIBAY_SELF_FENCE_MS:-30000}
@@ -71,7 +72,7 @@ services:
       - |
         mkdir -p /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids /opt/infinibay/certs /opt/infinibay/agent && \
         if [ -d /usr/local/share/infinibay/agent/binaries ]; then
-          cp -ru /usr/local/share/infinibay/agent/. /opt/infinibay/agent/ 2>/dev/null || cp -r /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
+          cp -af /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
           if [ -x /opt/infinibay/agent/binaries/linux/hyperbus-bridge ]; then
             ln -sf /opt/infinibay/agent/binaries/linux/hyperbus-bridge /usr/local/bin/hyperbus-bridge
           fi

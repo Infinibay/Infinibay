@@ -60,6 +60,7 @@ for f in \
   infinibay-support-bundle.sh \
   Caddyfile \
   README.md \
+  .env.example \
   .dockerignore \
   docker-compose.yml \
   docker-compose.dev.yml \
@@ -138,6 +139,11 @@ fi
 # 6. Agent (source + install scripts + prebuilt Linux/Windows binaries)
 echo "  [+] agent/"
 copy_clean_dir "agent" --exclude='build'
+
+# Stamp prebuilt runtime version so offline tarball installs skip redundant downloads
+if [[ -n "$RELEASE_VERSION" ]]; then
+  printf '%s\n' "$RELEASE_VERSION" > "${STAGE_DIR}/.prebuilt-version"
+fi
 
 # Ensure executable permissions on all scripts
 chmod +x \

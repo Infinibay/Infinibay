@@ -22,6 +22,8 @@ if [[ "$USE_GPU" == "true" ]]; then
   if [[ -f "${ROOT_DIR}/docker-compose.gpu.local.yml" ]]; then
     COMPOSE_CMD+=(-f "${ROOT_DIR}/docker-compose.gpu.local.yml")
   fi
+elif [[ -f "${ROOT_DIR}/docker-compose.host.local.yml" ]]; then
+  COMPOSE_CMD+=(-f "${ROOT_DIR}/docker-compose.host.local.yml")
 fi
 COMPOSE_CMD+=(-f "${ROOT_DIR}/docker-compose.dev.yml")
 
@@ -85,9 +87,13 @@ case "$cmd" in
     fi
     echo "Levantando Infinibay en modo desarrollo..."
     "${COMPOSE_CMD[@]}" up -d "$@"
+    frontend_port="$(read_env_var FRONTEND_PORT)"
+    backend_port="$(read_env_var BACKEND_PORT)"
+    frontend_port="${frontend_port:-3000}"
+    backend_port="${backend_port:-4000}"
     echo ""
-    echo "Web UI:      http://localhost:3000"
-    echo "GraphQL API: http://localhost:4000/graphql"
+    echo "Web UI:      http://localhost:${frontend_port}"
+    echo "GraphQL API: http://localhost:${backend_port}/graphql"
     echo "Ver logs:    ./dev.sh logs"
     ;;
   stop)

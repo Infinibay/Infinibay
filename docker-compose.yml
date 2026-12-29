@@ -117,7 +117,7 @@ services:
       - |
         mkdir -p /opt/infinibay/iso/temp /opt/infinibay/iso/permanent /opt/infinibay/wallpapers /opt/infinibay/agent /var/lib/infinibay/disks /var/lib/infinibay/sockets /var/lib/infinibay/pids && \
         if [ -d /usr/local/share/infinibay/agent/binaries ]; then
-          cp -ru /usr/local/share/infinibay/agent/. /opt/infinibay/agent/ 2>/dev/null || cp -r /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
+          cp -af /usr/local/share/infinibay/agent/. /opt/infinibay/agent/
           if [ -x /opt/infinibay/agent/binaries/linux/hyperbus-bridge ]; then
             ln -sf /opt/infinibay/agent/binaries/linux/hyperbus-bridge /usr/local/bin/hyperbus-bridge
           fi
@@ -166,7 +166,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${PROXY_HTTP_PORT:-8080}:8080"
+      - "${PROXY_HTTP_PORT:-8080}:${PROXY_HTTP_CONTAINER_PORT:-8080}"
       - "${PROXY_HTTPS_PORT:-8443}:443"
     environment:
       INFINIBAY_SITE_ADDRESS: ${INFINIBAY_SITE_ADDRESS:-:8080}

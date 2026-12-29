@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://www.infinibay.net"><img src="https://img.shields.io/badge/Website-infinibay.net-0284c7?style=flat-square" alt="Website" /></a>
-  <a href="https://github.com/Infinibay/Infinibay/releases/tag/v0.1.6"><img src="https://img.shields.io/badge/Release-v0.1.6-10b981?style=flat-square" alt="Release v0.1.6" /></a>
+  <a href="https://github.com/Infinibay/Infinibay/releases/tag/v0.1.7"><img src="https://img.shields.io/badge/Release-v0.1.7-10b981?style=flat-square" alt="Release v0.1.7" /></a>
   <a href="https://www.infinibay.net/docs/user-guide"><img src="https://img.shields.io/badge/Docs-10--Chapter%20User%20Guide-6366f1?style=flat-square" alt="User Guide" /></a>
   <a href="https://github.com/Infinibay/Infinibay/discussions"><img src="https://img.shields.io/badge/Community-Discussions-f59e0b?style=flat-square" alt="Discussions" /></a>
   <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-334155?style=flat-square" alt="License AGPL-3.0" />
@@ -42,7 +42,7 @@ Running Windows and Linux virtual desktops with real GPU acceleration shouldn't 
 
 ---
 
-## Download Infinibay Client (`v0.1.5`)
+## Download Infinibay Client (`v0.1.6`)
 
 Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` links from `/workspace`:
 
@@ -51,7 +51,7 @@ Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` lin
 | **Windows (x64)** | Inno Setup Installer (registers `infinibay://`) | [Infinibay-Client-win-x64.exe](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64.exe) · [Portable .zip](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64-portable.zip) |
 | **macOS (Apple Silicon + Intel)** | Universal `.dmg` (`arm64` + `x86_64`) | [Infinibay-Client-macos-universal.dmg](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-macos-universal.dmg) |
 | **Linux (x86_64)** | Portable `.AppImage` & Debian/Ubuntu `.deb` | [Infinibay-Client-linux-x86_64.AppImage](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-linux-x86_64.AppImage) · [Ubuntu/Debian .deb](https://www.infinibay.net/downloads/client/latest/infinibay-client-linux-amd64.deb) |
-| **Verification** | SHA-256 Checksums | [SHA256SUMS.txt](https://www.infinibay.net/downloads/client/latest/SHA256SUMS.txt) · [GitHub Releases](https://github.com/Infinibay/Infinibay/releases/tag/v0.1.6) |
+| **Verification** | SHA-256 Checksums | [SHA256SUMS.txt](https://www.infinibay.net/downloads/client/latest/SHA256SUMS.txt) · [GitHub Releases](https://github.com/Infinibay/Infinibay/releases/tag/v0.1.7) |
 
 ---
 
@@ -64,11 +64,11 @@ Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` lin
 Zero Rust or Demantoid compilers required on the host — includes prebuilt Hyperion VMM, guest agent binaries, and Helios GPU bundles:
 
 ```bash
-curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.6/infinibay-v0.1.6-linux-x86_64.tar.gz
-curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.6/infinibay-v0.1.6-linux-x86_64.tar.gz.sha256
-sha256sum -c infinibay-v0.1.6-linux-x86_64.tar.gz.sha256
-tar -xzf infinibay-v0.1.6-linux-x86_64.tar.gz
-cd infinibay-v0.1.6
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.7/infinibay-v0.1.7-linux-x86_64.tar.gz
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.7/infinibay-v0.1.7-linux-x86_64.tar.gz.sha256
+sha256sum -c infinibay-v0.1.7-linux-x86_64.tar.gz.sha256
+tar -xzf infinibay-v0.1.7-linux-x86_64.tar.gz
+cd infinibay-v0.1.7
 ./infinibay-init.sh --prod --gpu
 ```
 
@@ -77,7 +77,7 @@ cd infinibay-v0.1.6
 ```bash
 git clone https://github.com/Infinibay/Infinibay.git
 cd Infinibay
-git checkout v0.1.6
+git checkout v0.1.7
 ./scripts/release.sh fetch
 ./scripts/release.sh check
 ./infinibay-init.sh --prod --gpu
@@ -142,20 +142,20 @@ Using **Antigravity**, **Claude Code**, **Cursor**, or **Gemini CLI**? Paste [`d
 
 ---
 
-## Architecture & Component Repositories (`v0.1.6`)
+## Architecture & Component Repositories (`v0.1.7`)
 
 Infinibay coordinates 7 open component repositories through [`release-manifest.json`](./release-manifest.json) and [`scripts/release.sh`](./scripts/release.sh):
 
-| Repository | Role | `v0.1.6` Tag |
+| Repository | Role | `v0.1.7` Tag |
 | :--- | :--- | :--- |
-| [`Infinibay/Infinibay`](https://github.com/Infinibay/Infinibay) | Unified deployment (`infinibay-init.sh`), Docker Compose, HA & release manifest | `v0.1.6` |
-| [`Infinibay/hyperion`](https://github.com/Infinibay/hyperion) | Pure-Demantoid KVM Virtual Machine Monitor (VMM) | `v0.1.0` |
-| [`Infinibay/helios`](https://github.com/Infinibay/helios) | Multi-vendor shared Virtual GPU (Vulkan & CUDA over shared memory) | `v0.1.1` |
-| [`Infinibay/infinigpu`](https://github.com/Infinibay/infinigpu) | 60 FPS GPU streamer (`infinigpu-host`) & native Rust client (`infinigpu-client`) | `v0.1.5` |
-| [`Infinibay/frontend`](https://github.com/Infinibay/frontend) | Harbor Studio operator UI & `/workspace` employee portal (Next.js) | `v0.18.6` |
-| [`Infinibay/backend`](https://github.com/Infinibay/backend) | GraphQL API, Prisma/PostgreSQL 17, unattended OS wizards & audit log | `v0.27.4` |
-| [`Infinibay/core`](https://github.com/Infinibay/core) | Virtualization & networking orchestration engine (`@infinibay/core`) | `v0.7.6` |
-| [`Infinibay/agent`](https://github.com/Infinibay/agent) | Lightweight Rust guest agent (`infiniservice`) over HyperBus | `v0.4.3` |
+| [`Infinibay/Infinibay`](https://github.com/Infinibay/Infinibay) | Unified deployment (`infinibay-init.sh`), Docker Compose, HA & release manifest | `v0.1.7` |
+| [`Infinibay/hyperion`](https://github.com/Infinibay/hyperion) | Pure-Demantoid KVM Virtual Machine Monitor (VMM) | `v0.1.1` |
+| [`Infinibay/helios`](https://github.com/Infinibay/helios) | Multi-vendor shared Virtual GPU (Vulkan & CUDA over shared memory) | `v0.1.2` |
+| [`Infinibay/infinigpu`](https://github.com/Infinibay/infinigpu) | 60 FPS GPU streamer (`infinigpu-host`) & native Rust client (`infinigpu-client`) | `v0.1.6` |
+| [`Infinibay/frontend`](https://github.com/Infinibay/frontend) | Harbor Studio operator UI & `/workspace` employee portal (Next.js) | `v0.18.7` |
+| [`Infinibay/backend`](https://github.com/Infinibay/backend) | GraphQL API, Prisma/PostgreSQL 17, unattended OS wizards & audit log | `v0.27.5` |
+| [`Infinibay/core`](https://github.com/Infinibay/core) | Virtualization & networking orchestration engine (`@infinibay/core`) | `v0.7.7` |
+| [`Infinibay/agent`](https://github.com/Infinibay/agent) | Lightweight Rust guest agent (`infiniservice`) over HyperBus | `v0.4.4` |
 
 ---
 

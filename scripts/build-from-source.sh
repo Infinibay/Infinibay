@@ -104,11 +104,12 @@ if [[ "$BUILD_AGENT" == "true" ]]; then
         "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent"
   chmod +x "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent"
 
-  if [[ -f "${ROOT_DIR}/agent/hyperbus-bridge/Cargo.toml" ]]; then
-    (cd "${ROOT_DIR}/agent/hyperbus-bridge" && cargo build --release)
-    cp -f "${ROOT_DIR}/agent/hyperbus-bridge/target/release/hyperbus-bridge" \
+  if [[ -f "${ROOT_DIR}/agent/target/release/hyperbus_bridge" ]]; then
+    cp -f "${ROOT_DIR}/agent/target/release/hyperbus_bridge" \
           "${ROOT_DIR}/agent/prebuilt/binaries/linux/hyperbus-bridge"
     chmod +x "${ROOT_DIR}/agent/prebuilt/binaries/linux/hyperbus-bridge"
+  else
+    echo "  [WARN] hyperbus_bridge binary not found at ${ROOT_DIR}/agent/target/release/hyperbus_bridge" >&2
   fi
 
   if [[ -d "${ROOT_DIR}/agent/install" ]]; then
