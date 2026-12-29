@@ -73,7 +73,8 @@ Options:
   --dev             Development mode — live hot-reload (nodemon + Next.js HMR)
   --upgrade         Upgrade an existing installation (checks legacy volumes, rebuilds & restarts)
   --fetch           Clone/checkout exact component git tags from release-manifest.json before starting
-  --gpu             Enable GPU passthrough (docker-compose.gpu.yml) for InfiniGPU
+  --gpu             Enable GPU acceleration (InfiniGPU + Helios; auto-enabled when GPU detected)
+  --no-gpu          Force CPU-only mode even if a hardware GPU is detected
   --build           Force rebuilding Docker images before starting
   --no-build        Skip building Docker images before starting
   --no-preflight    Skip running production-preflight after startup
@@ -128,6 +129,7 @@ while [[ $# -gt 0 ]]; do
     --upgrade) IS_UPGRADE=true; [[ -z "$MODE" ]] && MODE="prod"; [[ -z "$DO_BUILD" ]] && DO_BUILD="true"; shift ;;
     --fetch) DO_FETCH=true; shift ;;
     --gpu) USE_GPU=true; GPU_EXPLICIT=true; shift ;;
+    --no-gpu) USE_GPU=false; GPU_EXPLICIT=true; shift ;;
     --build) DO_BUILD="true"; shift ;;
     --no-build) DO_BUILD="false"; shift ;;
     --no-preflight) RUN_PREFLIGHT=false; shift ;;
@@ -359,11 +361,17 @@ if [[ -z "$DO_BUILD" ]]; then
   fi
 fi
 
-# Offer GPU mode interactively if a GPU is present and --gpu was not explicitly passed
-if [[ "$GPU_EXPLICIT" != "true" && "$AUTO_YES" != "true" && -t 0 ]]; then
+# Auto-enable GPU mode (InfiniGPU + Helios) whenever a hardware GPU is present,
+# unless --no-gpu was passed. Prompt in interactive mode; default ON in -y / non-interactive mode.
+if [[ "$GPU_EXPLICIT" != "true" ]]; then
   if command -v nvidia-smi >/dev/null 2>&1 || ls /dev/dri/renderD* >/dev/null 2>&1; then
-    if confirm_prompt "Hardware GPU detected. Enable InfiniGPU + Helios GPU acceleration (--gpu)?" "Y"; then
+    if [[ "$AUTO_YES" != "true" && -t 0 ]]; then
+      if confirm_prompt "Hardware GPU detected. Enable InfiniGPU + Helios GPU acceleration (--gpu)?" "Y"; then
+        USE_GPU=true
+      fi
+    else
       USE_GPU=true
+      ok "Hardware GPU detected — auto-enabling InfiniGPU + Helios GPU stack (--no-gpu to disable)"
     fi
   fi
 fi

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.1.4",
+  "release": "0.1.5",
   "channel": "beta",
-  "released_at": "2026-12-28T23:11:41Z",
+  "released_at": "2026-12-29T00:37:48Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
@@ -36,8 +36,8 @@
       "manifest_file": "package.json",
       "submodules": true,
       "compat": ">=0.18.1 <0.19.0",
-      "tag": "v0.18.4",
-      "commit": "dea47ac"
+      "tag": "v0.18.5",
+      "commit": "a6c18ce"
     },
     "agent": {
       "repo": "https://github.com/Infinibay/agent.git",
@@ -54,8 +54,8 @@
       "manifest_type": "cargo-workspace",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.1.0 <0.2.0",
-      "tag": "v0.1.0",
-      "commit": "f53d015"
+      "tag": "v0.1.1",
+      "commit": "d50cfac"
     },
     "infinigpu": {
       "repo": "https://github.com/Infinibay/infinigpu.git",
