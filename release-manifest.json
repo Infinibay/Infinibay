@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.1.7",
+  "release": "0.1.8",
   "channel": "beta",
-  "released_at": "2026-12-29T04:11:08Z",
+  "released_at": "2026-12-29T13:54:48Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
@@ -17,8 +17,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.27.0 <0.28.0",
-      "tag": "v0.27.5",
-      "commit": "4a72c34"
+      "tag": "v0.27.6",
+      "commit": "24178c3"
     },
     "core": {
       "repo": "https://github.com/Infinibay/core.git",
@@ -26,8 +26,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.7.2 <0.8.0",
-      "tag": "v0.7.7",
-      "commit": "59721a0"
+      "tag": "v0.7.8",
+      "commit": "e535fdc"
     },
     "frontend": {
       "repo": "https://github.com/Infinibay/frontend.git",
@@ -36,8 +36,8 @@
       "manifest_file": "package.json",
       "submodules": true,
       "compat": ">=0.18.1 <0.19.0",
-      "tag": "v0.18.7",
-      "commit": "92f1de2"
+      "tag": "v0.18.8",
+      "commit": "14a9589"
     },
     "agent": {
       "repo": "https://github.com/Infinibay/agent.git",
@@ -45,8 +45,8 @@
       "manifest_type": "cargo",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.4.3 <0.5.0",
-      "tag": "v0.4.4",
-      "commit": "9870815"
+      "tag": "v0.4.5",
+      "commit": "e61e71e"
     },
     "helios": {
       "repo": "https://github.com/Infinibay/helios.git",
@@ -54,8 +54,8 @@
       "manifest_type": "cargo-workspace",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.1.0 <0.2.0",
-      "tag": "v0.1.2",
-      "commit": "1620c30"
+      "tag": "v0.1.3",
+      "commit": "b2ce906"
     },
     "infinigpu": {
       "repo": "https://github.com/Infinibay/infinigpu.git",
@@ -63,8 +63,8 @@
       "manifest_type": "cargo-workspace",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.1.0 <0.2.0",
-      "tag": "v0.1.6",
-      "commit": "0ed0b6d"
+      "tag": "v0.1.7",
+      "commit": "3ef6d33"
     },
     "hyperion": {
       "repo": "https://github.com/Infinibay/hyperion.git",
@@ -72,8 +72,8 @@
       "manifest_type": "demantoid",
       "manifest_file": "demantoid.toml",
       "compat": ">=0.1.0 <0.2.0",
-      "tag": "v0.1.1",
-      "commit": "44888c7"
+      "tag": "v0.1.2",
+      "commit": "fde2bc1"
     }
   }
 }
