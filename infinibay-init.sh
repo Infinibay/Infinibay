@@ -1357,6 +1357,10 @@ if [[ "$HA_MODE" == "true" ]]; then
   ok "HA Docker Compose configuration is valid"
 
   echo "==> 4/5 Starting Infinibay HA services (role=${HA_ROLE})..."
+  if [[ "$USE_GPU" == "true" && "$DO_BUILD" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
+    info "Ensuring shared Demantoid compiler toolchain image (infinibay-dm-toolchain:local)..."
+    "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+  fi
   UP_ARGS=(up -d --remove-orphans)
   if [[ "$DO_BUILD" == "true" ]]; then
     UP_ARGS+=(--build)
@@ -1448,6 +1452,10 @@ ok "Docker Compose configuration is valid"
 # Step 4: Start Services
 # ---------------------------------------------------------------------------
 echo "==> 4/7 Starting Infinibay services (${MODE} mode)..."
+if [[ "$USE_GPU" == "true" && "$DO_BUILD" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
+  info "Ensuring shared Demantoid compiler toolchain image (infinibay-dm-toolchain:local)..."
+  "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+fi
 UP_ARGS=(up -d --remove-orphans)
 if [[ "$DO_BUILD" == "true" ]]; then
   UP_ARGS+=(--build)

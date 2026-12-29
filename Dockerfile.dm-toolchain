@@ -1,0 +1,91 @@
+# syntax=docker/dockerfile:1
+#
+# Shared Demantoid Compiler + LLVM 23 Toolchain Builder Image (`infinibay-dm-toolchain:local`)
+#
+# Used as the common builder base for both `infinigpu/Dockerfile.host` and
+# `helios/Dockerfile.host` (and optional Linux guest builds) so the Demantoid
+# compiler (`dm`), pure-Rust runtime (`libdemantoid_rt.a` + `libdemantoid_rt_core.a`),
+# standard library (`std/`), and LLVM 23 toolchain (`clang`, `opt`, `llc`, `llvm-link`,
+# `ld.lld`) are compiled once and reused across all pure-Demantoid services.
+#
+# Usage:
+#   # Preferred (uses local sibling ../Demantoid when present, else git fallback):
+#   ./scripts/build-dm-toolchain.sh
+#
+#   # Standalone git build:
+#   docker build -f Dockerfile.dm-toolchain -t infinibay-dm-toolchain:local .
+
+ARG DEMANTOID_SOURCE=auto
+ARG DEMANTOID_REPO=https://github.com/Infinibay/demantoid.git
+ARG DEMANTOID_REF=main
+ARG LLVM_VERSION=23
+
+# --- Stage 1: Build Demantoid CLI + pure-Rust runtimes (zero external crate dependencies) ---
+FROM rust:1-slim-trixie AS dm-builder
+ARG DEMANTOID_SOURCE
+ARG DEMANTOID_REPO
+ARG DEMANTOID_REF
+
+WORKDIR /dm-src
+COPY . /dm-ctx
+
+RUN set -eu; \
+    if [ "${DEMANTOID_SOURCE}" != "git" ] && [ -f /dm-ctx/Cargo.toml ] && [ -d /dm-ctx/crates/demantoid-cli ] && [ -d /dm-ctx/std ]; then \
+      echo "==> Using local Demantoid source from build context"; \
+      cp /dm-ctx/Cargo.toml /dm-ctx/Cargo.lock /dm-src/; \
+      cp -a /dm-ctx/crates /dm-src/crates; \
+      cp -a /dm-ctx/std /dm-src/std; \
+    else \
+      echo "==> Cloning Demantoid (${DEMANTOID_REPO} @ ${DEMANTOID_REF})"; \
+      apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*; \
+      git clone --depth 1 --branch "${DEMANTOID_REF}" "${DEMANTOID_REPO}" /dm-src; \
+      rm -rf /dm-src/.git; \
+    fi; \
+    rm -rf /dm-ctx
+
+RUN cargo build --release --locked -p demantoid-cli \
+    && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core \
+    && mkdir -p /opt/demantoid/bin /opt/demantoid/lib \
+    && cp /dm-src/target/release/dm /opt/demantoid/bin/dm \
+    && cp /dm-src/target/release/libdemantoid_rt.a /opt/demantoid/lib/libdemantoid_rt.a \
+    && cp /dm-src/target/release/libdemantoid_rt_core.a /opt/demantoid/lib/libdemantoid_rt_core.a \
+    && cp -a /dm-src/std /opt/demantoid/std
+
+# --- Stage 2: Lightweight reusable Demantoid + LLVM 23 toolchain image (Debian Trixie glibc parity) ---
+FROM debian:trixie-slim AS toolchain
+ARG LLVM_VERSION
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    binutils \
+    ca-certificates \
+    curl \
+    gnupg \
+    libc6-dev \
+    libvulkan-dev \
+    pkg-config \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+       | gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/trixie/ llvm-toolchain-trixie-${LLVM_VERSION} main" \
+       > /etc/apt/sources.list.d/llvm.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+       "clang-${LLVM_VERSION}" \
+       "llvm-${LLVM_VERSION}" \
+       "lld-${LLVM_VERSION}" \
+    && for tool in clang opt llc llvm-link llvm-ar llvm-nm ld.lld; do \
+         ln -sf "/usr/bin/${tool}-${LLVM_VERSION}" "/usr/local/bin/${tool}"; \
+       done \
+    && apt-get purge -y --auto-remove gnupg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=dm-builder /opt/demantoid /opt/demantoid
+RUN ln -sf /opt/demantoid/bin/dm /usr/local/bin/dm
+
+ENV PATH="/opt/demantoid/bin:/usr/local/bin:/usr/lib/llvm-${LLVM_VERSION}/bin:${PATH}" \
+    DM_STD_ROOT="/opt/demantoid/std" \
+    DM_RT_LIB="/opt/demantoid/lib/libdemantoid_rt.a"
+
+RUN dm --version \
+    && clang --version | head -n1 \
+    && opt --version | head -n2 \
+    && llc --version | head -n2

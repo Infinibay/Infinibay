@@ -85,6 +85,14 @@ case "$cmd" in
         COMPOSE_CMD=(docker compose -f "${ROOT_DIR}/docker-compose.yml" -f "${ROOT_DIR}/docker-compose.gpu.yml" -f "${ROOT_DIR}/docker-compose.gpu.local.yml" -f "${ROOT_DIR}/docker-compose.dev.yml")
       fi
     fi
+    if [[ "$USE_GPU" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
+      for arg in "$@"; do
+        if [[ "$arg" == "--build" ]]; then
+          "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+          break
+        fi
+      done
+    fi
     echo "Levantando Infinibay en modo desarrollo..."
     "${COMPOSE_CMD[@]}" up -d "$@"
     frontend_port="$(read_env_var FRONTEND_PORT)"
@@ -120,6 +128,9 @@ case "$cmd" in
     ;;
   build)
     check_env_file
+    if [[ "$USE_GPU" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
+      "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+    fi
     "${COMPOSE_CMD[@]}" build "$@"
     ;;
   cluster)

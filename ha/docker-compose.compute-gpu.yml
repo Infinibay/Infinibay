@@ -63,6 +63,8 @@ services:
     build:
       context: ./infinigpu
       dockerfile: Dockerfile.host
+      args:
+        DM_TOOLCHAIN_IMAGE: ${DM_TOOLCHAIN_IMAGE:-infinibay-dm-toolchain:local}
     image: infinibay-infinigpu-host:latest
     container_name: infinibay-infinigpu-host
     pid: "service:compute-agent"
@@ -87,6 +89,8 @@ services:
     build:
       context: ./helios
       dockerfile: Dockerfile.host
+      args:
+        DM_TOOLCHAIN_IMAGE: ${DM_TOOLCHAIN_IMAGE:-infinibay-dm-toolchain:local}
     image: infinibay-helios-host:latest
     container_name: infinibay-helios-host
     pid: "service:compute-agent"

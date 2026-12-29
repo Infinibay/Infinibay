@@ -88,11 +88,53 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm file curl \
+            pkg-config cmake nasm file curl gnupg \
             libasound2-dev libusb-1.0-0-dev libusbredirhost-dev \
             libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libfontconfig1-dev libvulkan-dev
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 llvm-23 lld-23
+          for tool in clang opt llc llvm-link llvm-ar llvm-nm ld.lld; do
+            sudo ln -sf "/usr/bin/${tool}-23" "/usr/local/bin/${tool}"
+          done
+
+      - name: Checkout Demantoid compiler (for verified dm_core C-ABI)
+        if: matrix.platform == 'linux'
+        uses: actions/checkout@v4
+        with:
+          repository: Infinibay/demantoid
+          ref: main
+          path: .build-tools/demantoid
+
+      - name: Cache Demantoid compiler build
+        if: matrix.platform == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: .build-tools/demantoid/target/release
+          key: ${{ runner.os }}-demantoid-${{ hashFiles('.build-tools/demantoid/Cargo.lock', '.build-tools/demantoid/crates/**') }}
+
+      - name: Build Demantoid compiler and verify infinigpu-client-core
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          DM_DIR="${PWD}/.build-tools/demantoid"
+          if [ ! -x "${DM_DIR}/target/release/dm" ] || [ ! -f "${DM_DIR}/target/release/libdemantoid_rt.a" ]; then
+            (cd "${DM_DIR}" \
+              && cargo build --release --locked -p demantoid-cli \
+              && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core)
+          fi
+          echo "DM_BIN=${DM_DIR}/target/release/dm" >> "$GITHUB_ENV"
+          echo "DM_STD_ROOT=${DM_DIR}/std" >> "$GITHUB_ENV"
+          echo "DM_RT_LIB=${DM_DIR}/target/release/libdemantoid_rt.a" >> "$GITHUB_ENV"
+          "${DM_DIR}/target/release/dm" --version
+          (cd infinigpu/dm/infinigpu-client-core \
+            && DM_STD_ROOT="${DM_DIR}/std" DM_RT_LIB="${DM_DIR}/target/release/libdemantoid_rt.a" \
+               "${DM_DIR}/target/release/dm" verify --check-lock specs.lock src/main.dm)
 
       - name: Install appimagetool
         if: matrix.platform == 'linux'

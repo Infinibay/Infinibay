@@ -1,27 +1,32 @@
 #!/usr/bin/env bash
-# Build Infinibay native runtime components completely from source:
-#   1. Demantoid compiler (`dm`) from https://github.com/Infinibay/demantoid
-#   2. Hyperion pure-KVM VMM (`hyperion/build/hyperion`)
-#   3. Infinibay Guest Agent (`agent/prebuilt/binaries/linux/{infinibay-agent,hyperbus-bridge}` + scripts)
-#   4. Helios Linux Guest GPU Stack (`helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz`)
-#   5. Optional: Native Desktop Client (`infinigpu-client`) via `--client`
+# Build Infinibay native runtime components completely from source (Demantoid-first):
+#   0. Demantoid compiler (`dm`) + pure-Rust runtime (`libdemantoid_rt.a`) — always built first
+#   1. Hyperion pure-KVM VMM (`hyperion/build/hyperion`) via `dm build -O3`
+#   2. Infinibay Guest Agent (`agent/prebuilt/binaries/linux/{infinibay-agent,hyperbus-bridge}` + scripts)
+#   3. Helios Linux Guest GPU Stack (`helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz`)
+#      using pure-Demantoid `helios-guest-agent`, `helios-ctl`, and `libhelios_vk_icd.so`
+#   4. Optional: Shared Demantoid Docker toolchain image (`infinibay-dm-toolchain:local`) via `--dm-toolchain`
+#   5. Optional: Native Desktop Client (`infinigpu-client` with verified `dm/infinigpu-client-core`) via `--client`
 #
 # Note: Docker Compose already builds `core`, `backend`, `frontend` (+ `harbor`),
-# `infinigpu-host`, and `helios-host` from source automatically. Most users do NOT
-# need this script because `./scripts/release.sh fetch` and `./infinibay-init.sh`
-# download the verified prebuilt runtime bundle automatically.
+# `infinigpu-host` (Demantoid), and `helios-host` (Demantoid) from source automatically
+# using `infinibay-dm-toolchain:local`. Most users do NOT need this script because
+# `./scripts/release.sh fetch` and `./infinibay-init.sh` download the verified prebuilt
+# runtime bundle automatically.
 #
 # Use this script for air-gapped/source-only builds, non-x86_64 hosts (e.g. ARM64),
-# or local development of Hyperion / Agent / Helios guest drivers.
+# or local development of Demantoid / Hyperion / Agent / Helios guest drivers.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEMANTOID_REPO="${DEMANTOID_REPO:-https://github.com/Infinibay/demantoid.git}"
+DEMANTOID_REF="${DEMANTOID_REF:-main}"
 DEMANTOID_DIR="${DEMANTOID_DIR:-${ROOT_DIR}/.build-tools/demantoid}"
 
 BUILD_HYPERION=false
 BUILD_AGENT=false
 BUILD_HELIOS_GUEST=false
+BUILD_DM_TOOLCHAIN=false
 BUILD_CLIENT=false
 EXPLICIT_TARGETS=false
 
@@ -30,11 +35,12 @@ usage() {
 Usage: ./scripts/build-from-source.sh [options]
 
 Options:
-  --all           Build Hyperion (via Demantoid), Agent, and Helios Linux guest stack (default)
+  --all           Build Demantoid, Hyperion, Agent, and Helios Linux guest stack (default)
+  --dm-toolchain  Build shared Docker toolchain image (infinibay-dm-toolchain:local)
   --hyperion      Build Demantoid compiler (if missing) + hyperion/build/hyperion
   --agent         Build Linux guest agent + hyperbus-bridge into agent/prebuilt/
-  --helios-guest  Build Helios Linux guest ICD + agent into helios/target/windows-guest-bundle/linux/
-  --client        Also build native desktop viewer (infinigpu-client) locally
+  --helios-guest  Build Helios Linux guest stack (helios-guest-agent, helios-ctl, ICD) via Demantoid
+  --client        Also build native desktop viewer (infinigpu-client + verified dm_core) locally
   -h, --help      Show this help message
 EOF
 }
@@ -42,6 +48,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --all) BUILD_HYPERION=true; BUILD_AGENT=true; BUILD_HELIOS_GUEST=true; EXPLICIT_TARGETS=true; shift ;;
+    --dm-toolchain) BUILD_DM_TOOLCHAIN=true; EXPLICIT_TARGETS=true; shift ;;
     --hyperion) BUILD_HYPERION=true; EXPLICIT_TARGETS=true; shift ;;
     --agent) BUILD_AGENT=true; EXPLICIT_TARGETS=true; shift ;;
     --helios-guest) BUILD_HELIOS_GUEST=true; EXPLICIT_TARGETS=true; shift ;;
@@ -67,26 +74,71 @@ require_cmd() {
 require_cmd cargo "Install Rust via https://rustup.rs"
 require_cmd git "Install git via your package manager."
 
-# ── 1. Demantoid compiler + Hyperion VMM ─────────────────────────────────────
-if [[ "$BUILD_HYPERION" == "true" ]]; then
-  echo "==> [1/4] Building Hyperion VMM from source..."
-  DM_BIN="$(command -v dm || true)"
-  if [[ -z "$DM_BIN" ]]; then
-    if [[ -x "${DEMANTOID_DIR}/target/release/dm" ]]; then
-      DM_BIN="${DEMANTOID_DIR}/target/release/dm"
-    else
-      echo "  -> 'dm' not found in PATH; cloning & compiling Demantoid (${DEMANTOID_REPO})..."
+# ── 0. Demantoid Compiler (`dm`) + Pure-Rust Runtime (always Step 0) ─────────
+ensure_dm_compiler() {
+  echo "==> [0/4] Ensuring Demantoid compiler (dm) + pure-Rust runtime..."
+
+  local dm_src_dir=""
+  for candidate in \
+    "${DEMANTOID_DIR}" \
+    "${ROOT_DIR}/../Demantoid" \
+    "${ROOT_DIR}/../demantoid"; do
+    if [[ -n "$candidate" && -f "${candidate}/Cargo.toml" && -d "${candidate}/crates" && -d "${candidate}/std" ]]; then
+      dm_src_dir="$(cd "$candidate" && pwd)"
+      break
+    fi
+  done
+
+  if [[ -n "${DM_BIN:-}" && -x "${DM_BIN}" ]]; then
+    :
+  elif [[ -n "$dm_src_dir" && -x "${dm_src_dir}/target/release/dm" ]]; then
+    DM_BIN="${dm_src_dir}/target/release/dm"
+  elif command -v dm >/dev/null 2>&1; then
+    DM_BIN="$(command -v dm)"
+  else
+    if [[ -z "$dm_src_dir" ]]; then
+      echo "  -> 'dm' not found; cloning Demantoid (${DEMANTOID_REPO} @ ${DEMANTOID_REF}) into ${DEMANTOID_DIR}..."
       mkdir -p "$(dirname "$DEMANTOID_DIR")"
       if [[ ! -d "${DEMANTOID_DIR}/.git" ]]; then
-        git clone --depth 1 "$DEMANTOID_REPO" "$DEMANTOID_DIR"
+        git clone --depth 1 --branch "$DEMANTOID_REF" "$DEMANTOID_REPO" "$DEMANTOID_DIR"
       else
         git -C "$DEMANTOID_DIR" pull --ff-only || true
       fi
-      (cd "$DEMANTOID_DIR" && cargo build --release --locked -p demantoid-cli)
-      DM_BIN="${DEMANTOID_DIR}/target/release/dm"
+      dm_src_dir="$DEMANTOID_DIR"
+    else
+      echo "  -> Compiling Demantoid from local checkout (${dm_src_dir})..."
+    fi
+    (cd "$dm_src_dir" && cargo build --release --locked -p demantoid-cli \
+      && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core)
+    DM_BIN="${dm_src_dir}/target/release/dm"
+  fi
+
+  # Ensure libdemantoid_rt.a exists if we have a source tree
+  if [[ -n "$dm_src_dir" && ! -f "${dm_src_dir}/target/release/libdemantoid_rt.a" ]]; then
+    (cd "$dm_src_dir" && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core)
+  fi
+
+  export DM_BIN
+  if [[ -n "$dm_src_dir" ]]; then
+    export DM_STD_ROOT="${DM_STD_ROOT:-${dm_src_dir}/std}"
+    if [[ -f "${dm_src_dir}/target/release/libdemantoid_rt.a" ]]; then
+      export DM_RT_LIB="${DM_RT_LIB:-${dm_src_dir}/target/release/libdemantoid_rt.a}"
     fi
   fi
-  echo "  -> Using Demantoid compiler: ${DM_BIN}"
+  echo "  [OK] Using Demantoid compiler: ${DM_BIN} ($("${DM_BIN}" --version 2>/dev/null | head -n1 || echo 'dm'))"
+}
+
+ensure_dm_compiler
+
+# ── Optional: Shared Demantoid Docker Toolchain Image ────────────────────────
+if [[ "$BUILD_DM_TOOLCHAIN" == "true" ]]; then
+  echo "==> Building shared Demantoid Docker toolchain image..."
+  "${ROOT_DIR}/scripts/build-dm-toolchain.sh"
+fi
+
+# ── 1. Hyperion VMM (Demantoid) ──────────────────────────────────────────────
+if [[ "$BUILD_HYPERION" == "true" ]]; then
+  echo "==> [1/4] Building Hyperion VMM from source (Demantoid)..."
   mkdir -p "${ROOT_DIR}/hyperion/build"
   (cd "${ROOT_DIR}/hyperion" && "$DM_BIN" build -O3 src/main.dm -o build/hyperion)
   chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
@@ -129,15 +181,49 @@ if [[ "$BUILD_AGENT" == "true" ]]; then
   echo "  [OK] Staged agent binaries into ${ROOT_DIR}/agent/prebuilt/"
 fi
 
-# ── 3. Helios Linux Guest GPU Stack ──────────────────────────────────────────
+# ── 3. Helios Linux Guest GPU Stack (Demantoid-first) ────────────────────────
 if [[ "$BUILD_HELIOS_GUEST" == "true" ]]; then
-  echo "==> [3/4] Building Helios Linux guest ICD & broker agent from source..."
-  (cd "${ROOT_DIR}/helios" && cargo build --release --locked -p helios-vk-icd -p helios-guest-agent)
+  echo "==> [3/4] Building Helios Linux guest stack from source (Demantoid)..."
   LINUX_BUNDLE_DIR="${ROOT_DIR}/helios/target/windows-guest-bundle/linux"
   mkdir -p "${LINUX_BUNDLE_DIR}"
-  cp -f "${ROOT_DIR}/helios/target/release/libhelios_vk_icd.so" "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
-  cp -f "${ROOT_DIR}/helios/target/release/helios-guest-agent" "${LINUX_BUNDLE_DIR}/helios-guest-agent"
-  chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so" "${LINUX_BUNDLE_DIR}/helios-guest-agent"
+
+  # 3a. Pure-Demantoid helios-guest-agent (verified -O3)
+  (cd "${ROOT_DIR}/helios/dm/helios-guest-agent" \
+    && "$DM_BIN" verify --check-lock specs.lock src/main.dm \
+    && "$DM_BIN" build --verified -O3 -o "${LINUX_BUNDLE_DIR}/helios-guest-agent" src/main.dm)
+  chmod +x "${LINUX_BUNDLE_DIR}/helios-guest-agent"
+  echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/helios-guest-agent"
+
+  # 3b. Pure-Demantoid helios-ctl (verified -O3)
+  if [[ -f "${ROOT_DIR}/helios/dm/helios-ctl/src/main.dm" ]]; then
+    (cd "${ROOT_DIR}/helios/dm/helios-ctl" \
+      && "$DM_BIN" verify --check-lock specs.lock src/main.dm \
+      && "$DM_BIN" build --verified -O3 -o "${LINUX_BUNDLE_DIR}/helios-ctl" src/main.dm)
+    chmod +x "${LINUX_BUNDLE_DIR}/helios-ctl"
+    echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/helios-ctl"
+  fi
+
+  # 3c. Vulkan & CUDA ICD shared libraries (pure-Demantoid --shared when available, else Rust fallback)
+  if [[ -f "${ROOT_DIR}/helios/dm/helios-vk-icd/src/cdylib_vk.dm" ]]; then
+    (cd "${ROOT_DIR}/helios/dm/helios-vk-icd" \
+      && "$DM_BIN" build --shared --verified -O3 -o "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so" src/cdylib_vk.dm)
+    chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
+    echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
+  elif [[ -d "${ROOT_DIR}/helios/crates/helios-vk-icd" ]]; then
+    (cd "${ROOT_DIR}/helios" && cargo build --release --locked -p helios-vk-icd)
+    cp -f "${ROOT_DIR}/helios/target/release/libhelios_vk_icd.so" "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
+    chmod +x "${LINUX_BUNDLE_DIR}/libhelios_vk_icd.so"
+  else
+    echo "ERROR: Neither helios/dm/helios-vk-icd/src/cdylib_vk.dm nor helios/crates/helios-vk-icd found." >&2
+    exit 1
+  fi
+
+  if [[ -f "${ROOT_DIR}/helios/dm/helios-cuda-icd/src/cdylib_cuda.dm" ]]; then
+    (cd "${ROOT_DIR}/helios/dm/helios-cuda-icd" \
+      && "$DM_BIN" build --shared --verified -O3 -o "${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so" src/cdylib_cuda.dm)
+    chmod +x "${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so"
+    echo "  [OK] Built pure-Demantoid ${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so"
+  fi
 
   if [[ -f "${ROOT_DIR}/helios/packaging/guest/install-helios-guest.sh" ]]; then
     cp -f "${ROOT_DIR}/helios/packaging/guest/install-helios-guest.sh" "${LINUX_BUNDLE_DIR}/install-helios-guest.sh"
@@ -157,15 +243,17 @@ if [[ "$BUILD_HELIOS_GUEST" == "true" ]]; then
   }
 }
 EOF
-  (cd "${LINUX_BUNDLE_DIR}" && tar -czf helios-guest-linux.tar.gz \
-    helios-guest-agent libhelios_vk_icd.so helios_icd.json install-helios-guest.sh \
-    $( [[ -d helios-shm-kmod ]] && echo helios-shm-kmod ))
+  TAR_ITEMS=(helios-guest-agent libhelios_vk_icd.so helios_icd.json install-helios-guest.sh)
+  [[ -f "${LINUX_BUNDLE_DIR}/helios-ctl" ]] && TAR_ITEMS+=(helios-ctl)
+  [[ -f "${LINUX_BUNDLE_DIR}/libhelios_cuda_icd.so" ]] && TAR_ITEMS+=(libhelios_cuda_icd.so)
+  [[ -d "${LINUX_BUNDLE_DIR}/helios-shm-kmod" ]] && TAR_ITEMS+=(helios-shm-kmod)
+  (cd "${LINUX_BUNDLE_DIR}" && tar -czf helios-guest-linux.tar.gz "${TAR_ITEMS[@]}")
   echo "  [OK] Built ${LINUX_BUNDLE_DIR}/helios-guest-linux.tar.gz"
 fi
 
-# ── 4. Optional: Native InfiniGPU Desktop Client ─────────────────────────────
+# ── 4. Optional: Native InfiniGPU Desktop Client (links verified dm_core) ────
 if [[ "$BUILD_CLIENT" == "true" ]]; then
-  echo "==> [4/4] Building native infinigpu-client desktop viewer from source..."
+  echo "==> [4/4] Building native infinigpu-client desktop viewer (DM_BIN=${DM_BIN})..."
   (cd "${ROOT_DIR}/infinigpu" && cargo build --release --locked -p infinigpu-client)
   echo "  [OK] Built ${ROOT_DIR}/infinigpu/target/release/infinigpu-client"
 fi
