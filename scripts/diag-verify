@@ -1,0 +1,379 @@
+#!/usr/bin/env node
+'use strict'
+
+/**
+ * Infinibay Zero-PII Diagnostic Bundle Verifier CLI (`scripts/diag-verify`).
+ *
+ * Zero external dependencies (Node.js built-ins only).
+ * Decompresses and parses POSIX ustar `.tar.gz` entries in memory, verifies:
+ *   1. POSIX ustar header checksums & safe entry paths (no traversal)
+ *   2. SHA-256 digest of EVERY file against `manifest.json`
+ *   3. Standalone Zero-PII regex & raw-binary-image scan across EVERY byte
+ * Prints a PASS/FAIL verification table and `summary.md`.
+ */
+
+const crypto = require('crypto')
+const fs = require('fs')
+const path = require('path')
+const zlib = require('zlib')
+
+const VERSION_KEYS = new Set([
+  'version',
+  'driver_version',
+  'driver_ver',
+  'nv_kernel_ver',
+  'nv_staged_ver',
+  'kernel_release',
+  'backend_version',
+  'client_version',
+  'host_version',
+  'dxvk_ver',
+  'vkd3d_ver',
+  'viosock_driver_ver',
+  'mesa_ver',
+  'infinigpu_version',
+  'helios_version',
+  'os_version',
+  'offline_os_version',
+  'vulkan_api_version'
+])
+
+const EMAIL_RX = /[^\s@"'<>\\/,;:()[\]{}]+@[^\s@"'<>\\/,;:()[\]{}]+\.[^\s@"'<>\\/,;:()[\]{}]{2,}/u
+const JWT_OR_BEARER_RX = /(?:\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:Bearer|Basic)\s+(?!\[REDACTED_SECRET\])[A-Za-z0-9+/=._-]{8,})/i
+const PEM_RX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
+const IPV4_RX = /(?<![vV0-9.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![0-9.])/g
+const HOME_USER_PATH_RX = /(?:\/(?:home|Users)\/(?!\[USER\])[^/\s"'<>\\]+|[A-Za-z]:[\\/]Users[\\/](?!\[USER\])[^\\/\s"'<>]+|\/mnt\/[a-z]\/Users\/(?!\[USER\])[^/\s"'<>]+)/i
+const CONNECTION_SECRET_RX = /(?:(?:^|[?&,\s;("'])(?:ticket|token|session_token|access_token|refresh_token|password|passwd|secret|api_key|apikey)\s*[=:]\s*["']?(?!\[REDACTED_SECRET\]|true\b|false\b|null\b|none\b|missing\b|present\b|valid\b|invalid\b)[A-Za-z0-9._+/=-]{6,}|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/@"']+:[^@\s/"']+@|\b(?:infinibay|infinigpu):\/\/[^\s"'<>]+|\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{32,64}\b)/i
+const AUTH_COOKIE_RX = /\b(?:Set-Cookie|Cookie|Authorization|X-InfiniGPU-Secret|X-Helios-Secret|X-Cluster-Token|X-Diag-Download-Token)\s*:\s*(?!\[REDACTED_SECRET\])[^\s"',;\r\n]{4,}/i
+
+function isLoopbackOrPrivateIpv4 (ip) {
+  if (ip === '127.0.0.1' || ip === '0.0.0.0' || ip.startsWith('127.')) return true
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(p => !Number.isInteger(p) || p < 0 || p > 255)) return false
+  if (parts[0] === 10) return true
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true
+  if (parts[0] === 192 && parts[1] === 168) return true
+  if (parts[0] === 169 && parts[1] === 254) return true
+  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true
+  return false
+}
+
+function hasPublicIpv4 (text, keyHint) {
+  if (keyHint && VERSION_KEYS.has(String(keyHint).toLowerCase())) return false
+  IPV4_RX.lastIndex = 0
+  let m
+  while ((m = IPV4_RX.exec(text)) !== null) {
+    if (!isLoopbackOrPrivateIpv4(m[0])) return true
+  }
+  return false
+}
+
+function hasRawImageMagic (buf) {
+  if (buf.length < 4) return false
+  if (buf.indexOf(Buffer.from([0x89, 0x50, 0x4e, 0x47])) !== -1) return true
+  if (buf.indexOf(Buffer.from([0xff, 0xd8, 0xff])) !== -1) return true
+  if (buf.indexOf(Buffer.from('GIF89a', 'ascii')) !== -1 || buf.indexOf(Buffer.from('GIF87a', 'ascii')) !== -1) return true
+  const riff = buf.indexOf(Buffer.from('RIFF', 'ascii'))
+  if (riff !== -1 && riff + 12 <= buf.length && buf.subarray(riff + 8, riff + 12).toString('ascii') === 'WEBP') return true
+  return false
+}
+
+function readCString (buf, start, len) {
+  const slice = buf.subarray(start, start + len)
+  const nul = slice.indexOf(0)
+  return (nul === -1 ? slice : slice.subarray(0, nul)).toString('utf8')
+}
+
+function readOctal (buf, start, len) {
+  const raw = readCString(buf, start, len).trim()
+  if (!raw) return 0
+  return Number.parseInt(raw, 8)
+}
+
+function computeHeaderChecksum (header) {
+  let sum = 0
+  for (let i = 0; i < 512; i++) {
+    sum += i >= 148 && i < 156 ? 0x20 : header[i]
+  }
+  return sum
+}
+
+function parseTarGz (gzBuf) {
+  const tarBuf = zlib.gunzipSync(gzBuf)
+  const entries = []
+  let offset = 0
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512)
+    let allZero = true
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false
+        break
+      }
+    }
+    if (allZero) break
+
+    const prefix = readCString(header, 345, 155)
+    const rawName = readCString(header, 0, 100)
+    const name = prefix ? `${prefix}/${rawName}` : rawName
+    const size = readOctal(header, 124, 12)
+    const storedChecksum = readOctal(header, 148, 8)
+    const computedChecksum = computeHeaderChecksum(header)
+    const typeflag = String.fromCharCode(header[156] || 0x30)
+
+    const segments = name.replace(/\\/g, '/').split('/')
+    const safePath = !name.startsWith('/') && !segments.some(seg => seg === '..' || seg === '')
+
+    offset += 512
+    if (offset + size > tarBuf.length) {
+      throw new Error(`Truncated tar entry payload for ${name}`)
+    }
+    const content = Buffer.from(tarBuf.subarray(offset, offset + size))
+    offset += Math.ceil(size / 512) * 512
+
+    entries.push({
+      name,
+      size,
+      typeflag,
+      checksumValid: storedChecksum === computedChecksum,
+      safePath,
+      content
+    })
+  }
+  return entries
+}
+
+function scanTextForPii (text, categoriesHit, keyHint) {
+  if (EMAIL_RX.test(text)) categoriesHit.add('email')
+  if (JWT_OR_BEARER_RX.test(text)) categoriesHit.add('jwt_or_bearer')
+  if (PEM_RX.test(text)) categoriesHit.add('pem_private_key')
+  if (hasPublicIpv4(text, keyHint)) categoriesHit.add('public_ipv4')
+  if (HOME_USER_PATH_RX.test(text)) categoriesHit.add('home_user_path')
+  if (CONNECTION_SECRET_RX.test(text)) categoriesHit.add('connection_secret')
+  if (AUTH_COOKIE_RX.test(text)) categoriesHit.add('cookie_or_auth_header')
+}
+
+function walkJsonLeaves (val, categoriesHit, keyHint) {
+  if (val === null || val === undefined) return
+  if (typeof val === 'string') {
+    scanTextForPii(val, categoriesHit, keyHint)
+    return
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) walkJsonLeaves(item, categoriesHit, keyHint)
+    return
+  }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      walkJsonLeaves(v, categoriesHit, k)
+    }
+  }
+}
+
+function scanEntryForPii (relPath, contentBuf) {
+  const hits = new Set()
+  if (contentBuf.indexOf(0x00) !== -1) hits.add('binary_nul_smuggling')
+  if (hasRawImageMagic(contentBuf)) hits.add('raw_image_binary')
+
+  const text = contentBuf.toString('utf8')
+  if (relPath.endsWith('.json')) {
+    try {
+      const parsed = JSON.parse(text)
+      walkJsonLeaves(parsed, hits, undefined)
+      // Also run non-IPv4 raw static rules against raw JSON text
+      if (EMAIL_RX.test(text)) hits.add('email')
+      if (JWT_OR_BEARER_RX.test(text)) hits.add('jwt_or_bearer')
+      if (PEM_RX.test(text)) hits.add('pem_private_key')
+      if (HOME_USER_PATH_RX.test(text)) hits.add('home_user_path')
+      if (CONNECTION_SECRET_RX.test(text)) hits.add('connection_secret')
+      if (AUTH_COOKIE_RX.test(text)) hits.add('cookie_or_auth_header')
+      return Array.from(hits).sort()
+    } catch {
+      // fall through
+    }
+  }
+
+  scanTextForPii(text, hits, undefined)
+  return Array.from(hits).sort()
+}
+
+function sha256Hex (buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex')
+}
+
+function printUsage () {
+  console.error('Usage: diag-verify [--json] [--no-summary] <bundle.tar.gz>')
+}
+
+function main () {
+  const args = process.argv.slice(2)
+  let jsonOut = false
+  let showSummary = true
+  let bundlePath = ''
+
+  for (const arg of args) {
+    if (arg === '--json') jsonOut = true
+    else if (arg === '--no-summary') showSummary = false
+    else if (arg === '-h' || arg === '--help') {
+      printUsage()
+      process.exit(0)
+    } else if (!bundlePath) {
+      bundlePath = arg
+    }
+  }
+
+  if (!bundlePath) {
+    printUsage()
+    process.exit(2)
+  }
+
+  if (!fs.existsSync(bundlePath)) {
+    console.error(`FAIL: File not found: ${bundlePath}`)
+    process.exit(1)
+  }
+
+  const gzBuf = fs.readFileSync(bundlePath)
+  const archiveSha256 = sha256Hex(gzBuf)
+  const entries = parseTarGz(gzBuf)
+
+  const fileMap = new Map()
+  const headerErrors = []
+  let rootPrefix = ''
+
+  for (const e of entries) {
+    if (!e.checksumValid) headerErrors.push(`Invalid ustar checksum: ${e.name}`)
+    if (!e.safePath) headerErrors.push(`Unsafe tar path: ${e.name}`)
+    if (e.typeflag !== '0') continue
+
+    const parts = e.name.split('/')
+    const relPath = parts.length > 1 ? parts.slice(1).join('/') : e.name
+    if (!rootPrefix && parts.length > 1) rootPrefix = parts[0]
+    fileMap.set(relPath, e)
+  }
+
+  const manifestEntry = fileMap.get('manifest.json')
+  const rows = []
+  let overallPass = headerErrors.length === 0
+
+  if (!manifestEntry) {
+    overallPass = false
+    rows.push({
+      check: 'manifest.json',
+      status: 'FAIL',
+      detail: 'manifest.json missing from archive'
+    })
+  } else {
+    let manifest
+    try {
+      manifest = JSON.parse(manifestEntry.content.toString('utf8'))
+    } catch (err) {
+      overallPass = false
+      rows.push({
+        check: 'manifest.json',
+        status: 'FAIL',
+        detail: `Invalid JSON: ${err.message}`
+      })
+    }
+
+    if (manifest && Array.isArray(manifest.files)) {
+      const manifestPaths = new Set(['manifest.json'])
+      for (const item of manifest.files) {
+        manifestPaths.add(item.path)
+        const entry = fileMap.get(item.path)
+        if (!entry) {
+          overallPass = false
+          rows.push({ check: `SHA256:${item.path}`, status: 'FAIL', detail: 'Missing from archive' })
+          continue
+        }
+        const actualSha = sha256Hex(entry.content)
+        const sizeOk = entry.content.length === item.bytes
+        const shaOk = actualSha === item.sha256
+        if (!sizeOk || !shaOk) overallPass = false
+        rows.push({
+          check: `SHA256:${item.path}`,
+          status: sizeOk && shaOk ? 'PASS' : 'FAIL',
+          detail: sizeOk && shaOk
+            ? `${entry.content.length} B · ${actualSha.slice(0, 12)}...`
+            : `mismatch (bytes ${entry.content.length}/${item.bytes}, sha ${actualSha.slice(0, 12)}/${String(item.sha256 || '').slice(0, 12)})`
+        })
+      }
+
+      for (const relPath of fileMap.keys()) {
+        if (!manifestPaths.has(relPath)) {
+          overallPass = false
+          rows.push({ check: `EXTRA:${relPath}`, status: 'FAIL', detail: 'File not listed in manifest.json' })
+        }
+      }
+    }
+  }
+
+  // Standalone Zero-PII scan across EVERY entry in the archive
+  const allPiiHits = []
+  for (const [relPath, entry] of fileMap.entries()) {
+    const hits = scanEntryForPii(relPath, entry.content)
+    if (hits.length > 0) {
+      overallPass = false
+      allPiiHits.push({ path: relPath, categories: hits })
+      rows.push({
+        check: `PII:${relPath}`,
+        status: 'FAIL',
+        detail: `Leaked categories: ${hits.join(', ')}`
+      })
+    } else {
+      rows.push({
+        check: `PII:${relPath}`,
+        status: 'PASS',
+        detail: `0 hits (${entry.content.length} B scanned)`
+      })
+    }
+  }
+
+  const summaryEntry = fileMap.get('summary.md')
+  const summaryText = summaryEntry ? summaryEntry.content.toString('utf8') : ''
+
+  if (jsonOut) {
+    console.log(
+      JSON.stringify(
+        {
+          passed: overallPass,
+          bundle: path.basename(bundlePath),
+          archiveSha256,
+          archiveBytes: gzBuf.length,
+          entriesCount: fileMap.size,
+          headerErrors,
+          piiHits: allPiiHits,
+          checks: rows
+        },
+        null,
+        2
+      )
+    )
+    process.exit(overallPass ? 0 : 1)
+  }
+
+  console.log('========================================================================')
+  console.log(`Infinibay Diagnostic Bundle Verifier — ${overallPass ? 'PASS' : 'FAIL'}`)
+  console.log(`Archive : ${path.basename(bundlePath)} (${gzBuf.length} bytes)`)
+  console.log(`SHA-256 : ${archiveSha256}`)
+  console.log(`Entries : ${fileMap.size} files${rootPrefix ? ` (root: ${rootPrefix}/)` : ''}`)
+  console.log('------------------------------------------------------------------------')
+  console.log(`${'CHECK'.padEnd(36)} | ${'STATUS'.padEnd(6)} | DETAIL`)
+  console.log(`${'-'.repeat(36)}-+-${'-'.repeat(6)}-+-${'-'.repeat(36)}`)
+  for (const err of headerErrors) {
+    console.log(`${'USTAR:header'.padEnd(36)} | ${'FAIL'.padEnd(6)} | ${err}`)
+  }
+  for (const row of rows) {
+    console.log(`${row.check.slice(0, 36).padEnd(36)} | ${row.status.padEnd(6)} | ${row.detail}`)
+  }
+  console.log('========================================================================')
+
+  if (showSummary && summaryText) {
+    console.log('')
+    console.log(summaryText.trimEnd())
+  }
+
+  process.exit(overallPass ? 0 : 1)
+}
+
+main()
