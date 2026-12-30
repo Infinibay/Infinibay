@@ -107,6 +107,7 @@ services:
       - helios_shm:/dev/shm/helios
       - helios_run:/run/helios
       - helios_cache:/var/cache/helios
+      - hyperion_run:/run/hyperion
     environment:
       HELIOS_SECRET: ${TOKENKEY}
       HELIOS_AUTH_SECRET: ${TOKENKEY}
