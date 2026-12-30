@@ -138,6 +138,12 @@ if [[ -d "${ROOT_DIR}/helios/target/windows-guest-bundle" ]]; then
   mkdir -p "${STAGE_DIR}/helios/target/windows-guest-bundle"
   tar -C "${ROOT_DIR}/helios/target/windows-guest-bundle" \
     --exclude='bin/helios-gpu-suite*' \
+    --exclude='test_d3d11*' \
+    --exclude='test_ogl*' \
+    --exclude='test_d3d12*' \
+    --exclude='*/test_d3d11*' \
+    --exclude='*/test_ogl*' \
+    --exclude='*/test_d3d12*' \
     --exclude='*.log' \
     -cf - . | tar -C "${STAGE_DIR}/helios/target/windows-guest-bundle" -xf -
 fi

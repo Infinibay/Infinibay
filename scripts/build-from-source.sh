@@ -27,6 +27,7 @@ DEMANTOID_DIR="${DEMANTOID_DIR:-${ROOT_DIR}/.build-tools/demantoid}"
 BUILD_HYPERION=false
 BUILD_AGENT=false
 BUILD_HELIOS_GUEST=false
+BUILD_HELIOS_WINDOWS_GUEST="auto"
 BUILD_INFINIGPU_DIAG=false
 BUILD_DM_TOOLCHAIN=false
 BUILD_CLIENT=false
@@ -37,24 +38,26 @@ usage() {
 Usage: ./scripts/build-from-source.sh [options]
 
 Options:
-  --all            Build Demantoid, Hyperion, Agent, Helios Linux guest stack, and infinigpu-diag (default)
-  --dm-toolchain   Build shared Docker toolchain image (infinibay-dm-toolchain:local)
-  --hyperion       Build Demantoid compiler (if missing) + hyperion/build/hyperion
-  --agent          Build Linux guest agent + hyperbus-bridge into agent/prebuilt/
-  --helios-guest   Build Helios Linux guest stack (helios-guest-agent, helios-ctl, ICD) via Demantoid
-  --infinigpu-diag Build pure-Demantoid headless diagnostic probe (infinigpu/prebuilt/infinigpu-diag)
-  --client         Also build native desktop viewer (infinigpu-client + verified dm_core) locally
-  -h, --help       Show this help message
+  --all                    Build Demantoid, Hyperion, Agent, Helios guest stacks (Linux + Windows when mingw64 installed), and infinigpu-diag (default)
+  --dm-toolchain           Build shared Docker toolchain image (infinibay-dm-toolchain:local)
+  --hyperion               Build Demantoid compiler (if missing) + hyperion/build/hyperion
+  --agent                  Build Linux guest agent + hyperbus-bridge into agent/prebuilt/
+  --helios-guest           Build Helios Linux guest stack (helios-guest-agent, helios-ctl, ICD) via Demantoid
+  --helios-windows-guest   Cross-compile Helios Windows guest bundle (ICD + drivers + optional WDDM 2.x) via mingw64
+  --infinigpu-diag         Build pure-Demantoid headless diagnostic probe (infinigpu/prebuilt/infinigpu-diag)
+  --client                 Also build native desktop viewer (infinigpu-client + verified dm_core) locally
+  -h, --help               Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --all) BUILD_HYPERION=true; BUILD_AGENT=true; BUILD_HELIOS_GUEST=true; BUILD_INFINIGPU_DIAG=true; EXPLICIT_TARGETS=true; shift ;;
+    --all) BUILD_HYPERION=true; BUILD_AGENT=true; BUILD_HELIOS_GUEST=true; BUILD_HELIOS_WINDOWS_GUEST="auto"; BUILD_INFINIGPU_DIAG=true; EXPLICIT_TARGETS=true; shift ;;
     --dm-toolchain) BUILD_DM_TOOLCHAIN=true; EXPLICIT_TARGETS=true; shift ;;
     --hyperion) BUILD_HYPERION=true; EXPLICIT_TARGETS=true; shift ;;
     --agent) BUILD_AGENT=true; EXPLICIT_TARGETS=true; shift ;;
     --helios-guest) BUILD_HELIOS_GUEST=true; EXPLICIT_TARGETS=true; shift ;;
+    --helios-windows-guest) BUILD_HELIOS_WINDOWS_GUEST="true"; EXPLICIT_TARGETS=true; shift ;;
     --infinigpu-diag) BUILD_INFINIGPU_DIAG=true; EXPLICIT_TARGETS=true; shift ;;
     --client) BUILD_CLIENT=true; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -66,7 +69,10 @@ if [[ "$EXPLICIT_TARGETS" != "true" ]]; then
   BUILD_HYPERION=true
   BUILD_AGENT=true
   BUILD_HELIOS_GUEST=true
+  BUILD_HELIOS_WINDOWS_GUEST="auto"
   BUILD_INFINIGPU_DIAG=true
+elif [[ "$BUILD_HELIOS_WINDOWS_GUEST" == "auto" && "$BUILD_HELIOS_GUEST" != "true" ]]; then
+  BUILD_HELIOS_WINDOWS_GUEST="false"
 fi
 
 require_cmd() {
@@ -249,6 +255,18 @@ EOF
   [[ -d "${LINUX_BUNDLE_DIR}/helios-shm-kmod" ]] && TAR_ITEMS+=(helios-shm-kmod)
   (cd "${LINUX_BUNDLE_DIR}" && tar -czf helios-guest-linux.tar.gz "${TAR_ITEMS[@]}")
   echo "  [OK] Built ${LINUX_BUNDLE_DIR}/helios-guest-linux.tar.gz"
+fi
+
+# ── 3d. Helios Windows Guest Bundle (auto in --all when mingw64 installed) ───
+if [[ "$BUILD_HELIOS_WINDOWS_GUEST" == "true" ]] || { [[ "$BUILD_HELIOS_WINDOWS_GUEST" == "auto" && -x "${ROOT_DIR}/helios/packaging/guest/build-windows-bundle.sh" ]] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; }; then
+  if [[ "$BUILD_HELIOS_WINDOWS_GUEST" == "true" ]]; then
+    require_cmd x86_64-w64-mingw32-gcc "Install mingw-w64 (x86_64-w64-mingw32-gcc) to cross-compile the Windows guest bundle."
+  fi
+  echo "==> [3d/5] Building Helios Windows guest bundle (Demantoid + mingw64)..."
+  "${ROOT_DIR}/helios/packaging/guest/build-windows-bundle.sh" \
+    --dm "${DM_BIN}" \
+    --out "${ROOT_DIR}/helios/target/windows-guest-bundle"
+  echo "  [OK] Staged Windows guest bundle in ${ROOT_DIR}/helios/target/windows-guest-bundle"
 fi
 
 # ── 4. InfiniGPU Headless Diagnostic Binary (pure Demantoid) ─────────────────
