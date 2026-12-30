@@ -152,7 +152,7 @@ def read_component_file_version(comp_dir: pathlib.Path, comp_cfg: dict) -> str:
     if kind == "cargo-workspace":
         m = re.search(r"\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"", txt, re.M | re.S)
         return m.group(1) if m else "UNKNOWN"
-    if kind in ("cargo", "demantoid"):
+    if kind in ("cargo", "demantoid", "demantoid-workspace"):
         m = re.search(r"\[package\][^\[]*?^version\s*=\s*\"([^\"]+)\"", txt, re.M | re.S)
         return m.group(1) if m else "UNKNOWN"
     raise ValueError(f"Unknown manifest_type: {kind}")
@@ -205,7 +205,19 @@ def write_component_file_version(comp_dir: pathlib.Path, comp_cfg: dict, new_ver
                             count=1,
                         )
                 lock.write_text(ltxt)
-    elif kind in ("cargo", "demantoid"):
+        # Also sync companion Demantoid packages (e.g. infinigpu/dm/*/demantoid.toml) if present
+        for dm_toml in sorted(comp_dir.glob("dm/*/demantoid.toml")):
+            dm_txt = dm_toml.read_text()
+            new_dm_txt, dm_n = re.subn(
+                r'(\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
+                rf"\g<1>{new_ver}\2",
+                dm_txt,
+                count=1,
+                flags=re.M | re.S,
+            )
+            if dm_n == 1:
+                dm_toml.write_text(new_dm_txt)
+    elif kind in ("cargo", "demantoid", "demantoid-workspace"):
         new_txt, n = re.subn(
             r'(\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
             rf"\g<1>{new_ver}\2",
@@ -216,6 +228,20 @@ def write_component_file_version(comp_dir: pathlib.Path, comp_cfg: dict, new_ver
         if n != 1:
             sys.exit(f"ERROR: Could not update [package] version in {fpath}")
         fpath.write_text(new_txt)
+        if kind == "demantoid-workspace":
+            for dm_toml in sorted(comp_dir.glob("dm/*/demantoid.toml")):
+                if dm_toml.resolve() == fpath.resolve():
+                    continue
+                dm_txt = dm_toml.read_text()
+                new_dm_txt, dm_n = re.subn(
+                    r'(\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
+                    rf"\g<1>{new_ver}\2",
+                    dm_txt,
+                    count=1,
+                    flags=re.M | re.S,
+                )
+                if dm_n == 1:
+                    dm_toml.write_text(new_dm_txt)
         if kind == "cargo":
             pkg_m = re.search(r'\[package\][^\[]*?^name\s*=\s*"([^"]+)"', txt, re.M | re.S)
             lock = comp_dir / "Cargo.lock"
@@ -420,12 +446,13 @@ def cmd_fetch():
             print(f"  [OK] {name} @ {tag} ({actual_sha})")
 
     # Fetch prebuilt runtime artifacts (Agent binaries/scripts, Hyperion VMM,
-    # Helios Linux/Windows guest GPU ICDs) for git-clone installs if any are missing.
+    # Helios Linux/Windows guest GPU ICDs, InfiniGPU headless diag) for git-clone installs if any are missing.
     required_runtime_files = [
         root / "agent" / "prebuilt" / "binaries" / "linux" / "infinibay-agent",
         root / "agent" / "prebuilt" / "install" / "install-linux.sh",
         root / "hyperion" / "build" / "hyperion",
         root / "helios" / "target" / "windows-guest-bundle" / "linux" / "helios-guest-linux.tar.gz",
+        root / "infinigpu" / "prebuilt" / "infinigpu-diag",
     ]
     if any(not p.is_file() for p in required_runtime_files):
         rel_tag = f"v{manifest['release']}"
@@ -441,11 +468,14 @@ def cmd_fetch():
         if dl.returncode == 0 and tmp_bundle.is_file():
             subprocess.run(["tar", "-xzf", str(tmp_bundle), "-C", str(root)], check=True)
             tmp_bundle.unlink(missing_ok=True)
-            hbin = root / "hyperion" / "build" / "hyperion"
-            if hbin.is_file():
-                hbin.chmod(0o755)
+            for exe_bin in (
+                root / "hyperion" / "build" / "hyperion",
+                root / "infinigpu" / "prebuilt" / "infinigpu-diag",
+            ):
+                if exe_bin.is_file():
+                    exe_bin.chmod(0o755)
             (root / ".prebuilt-version").write_text(f"{manifest['release']}\n")
-            print("  [OK] Prebuilt runtime artifacts extracted (agent, hyperion, helios guest drivers)")
+            print("  [OK] Prebuilt runtime artifacts extracted (agent, hyperion, helios guest drivers, infinigpu-diag)")
         else:
             tmp_bundle.unlink(missing_ok=True)
             print(f"  [WARN] Could not download {bundle_url} — run from release tarball or build locally")
@@ -539,6 +569,8 @@ def cmd_publish():
         tar_paths.append("hyperion/build/hyperion")
     if (root / "helios" / "target" / "windows-guest-bundle" / "linux" / "helios-guest-linux.tar.gz").is_file():
         tar_paths.append("helios/target/windows-guest-bundle")
+    if (root / "infinigpu" / "prebuilt" / "infinigpu-diag").is_file():
+        tar_paths.append("infinigpu/prebuilt/infinigpu-diag")
     if tar_paths:
         print(f"==> Packing {prebuilt_tar.name} ({', '.join(tar_paths)})...")
         run(

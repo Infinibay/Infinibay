@@ -50,7 +50,7 @@ assert_not_contains() {
 
 assert_file_contains() {
   local label="$1" pattern="$2" file="$3"
-  if grep -qE "$pattern" "$file"; then
+  if grep -qE -- "$pattern" "$file"; then
     pass "$label"
   else
     fail "$label (pattern '$pattern' not found in $file)"
@@ -59,7 +59,7 @@ assert_file_contains() {
 
 assert_file_not_contains() {
   local label="$1" pattern="$2" file="$3"
-  if ! grep -qE "$pattern" "$file"; then
+  if ! grep -qE -- "$pattern" "$file"; then
     pass "$label"
   else
     fail "$label (pattern '$pattern' unexpectedly found in $file)"
@@ -73,6 +73,8 @@ for script in \
   scripts/generate-gpu-overlay.sh \
   scripts/create-release-tarball.sh \
   scripts/build-from-source.sh \
+  scripts/build-dm-toolchain.sh \
+  scripts/infinibay-guest-diag.sh \
   scripts/release.sh; do
   if bash -n "${ROOT_DIR}/${script}"; then
     pass "bash -n ${script}"
@@ -183,8 +185,32 @@ for key in APP_HOST ALLOWED_ORIGINS FRONTEND_URL INFINIBAY_HYPERVISOR; do
 done
 assert_file_contains "create-release-tarball.sh includes .env.example" '\.env\.example' "${ROOT_DIR}/scripts/create-release-tarball.sh"
 assert_file_contains "create-release-tarball.sh stamps .prebuilt-version" '\.prebuilt-version' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes Dockerfile.dm-toolchain" 'Dockerfile\.dm-toolchain' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes build-dm-toolchain.sh" 'build-dm-toolchain\.sh' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes diag-verify" 'diag-verify' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes infinibay-guest-diag.ps1" 'infinibay-guest-diag\.ps1' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes infinibay-guest-diag.sh" 'infinibay-guest-diag\.sh' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh includes prebuilt infinigpu-diag" 'infinigpu/prebuilt/infinigpu-diag' "${ROOT_DIR}/scripts/create-release-tarball.sh"
+assert_file_contains "create-release-tarball.sh excludes .dm-cache" "--exclude='\.dm-cache'" "${ROOT_DIR}/scripts/create-release-tarball.sh"
 assert_file_contains "build-from-source.sh copies agent/target/release/hyperbus_bridge" 'agent/target/release/hyperbus_bridge' "${ROOT_DIR}/scripts/build-from-source.sh"
 assert_file_not_contains "build-from-source.sh removed nonexistent agent/hyperbus-bridge/Cargo.toml" 'agent/hyperbus-bridge/Cargo\.toml' "${ROOT_DIR}/scripts/build-from-source.sh"
+assert_file_contains "build-from-source.sh builds infinigpu-diag into infinigpu/prebuilt" 'infinigpu/prebuilt/infinigpu-diag' "${ROOT_DIR}/scripts/build-from-source.sh"
+assert_file_contains "release-manifest.json maps helios to demantoid-workspace" '"manifest_type": "demantoid-workspace"' "${ROOT_DIR}/release-manifest.json"
+assert_file_contains "release-manifest.json maps helios manifest_file to dm/helios-host/demantoid.toml" '"manifest_file": "dm/helios-host/demantoid.toml"' "${ROOT_DIR}/release-manifest.json"
+assert_file_contains "docker-compose.gpu.yml mounts ./infinigpu/prebuilt" '\./infinigpu/prebuilt:/opt/infinibay/infinigpu-prebuilt:ro' "${ROOT_DIR}/docker-compose.gpu.yml"
+assert_file_contains "ha/docker-compose.compute-gpu.yml mounts ./infinigpu/prebuilt" '\./infinigpu/prebuilt:/opt/infinibay/infinigpu-prebuilt:ro' "${ROOT_DIR}/ha/docker-compose.compute-gpu.yml"
+
+# Verify strict Demantoid-first build ordering in build-from-source.sh
+LINE_DM_ENSURE="$(grep -n '^ensure_dm_compiler$' "${ROOT_DIR}/scripts/build-from-source.sh" | head -n1 | cut -d: -f1)"
+LINE_HYP_BUILD="$(grep -n 'if \[\[ "\$BUILD_HYPERION" == "true" \]\]' "${ROOT_DIR}/scripts/build-from-source.sh" | head -n1 | cut -d: -f1)"
+LINE_HEL_BUILD="$(grep -n 'if \[\[ "\$BUILD_HELIOS_GUEST" == "true" \]\]' "${ROOT_DIR}/scripts/build-from-source.sh" | head -n1 | cut -d: -f1)"
+LINE_DIAG_BUILD="$(grep -n 'if \[\[ "\$BUILD_INFINIGPU_DIAG" == "true" \]\]' "${ROOT_DIR}/scripts/build-from-source.sh" | head -n1 | cut -d: -f1)"
+LINE_CLI_BUILD="$(grep -n 'if \[\[ "\$BUILD_CLIENT" == "true" \]\]' "${ROOT_DIR}/scripts/build-from-source.sh" | head -n1 | cut -d: -f1)"
+if (( LINE_DM_ENSURE < LINE_HYP_BUILD && LINE_HYP_BUILD < LINE_HEL_BUILD && LINE_HEL_BUILD < LINE_DIAG_BUILD && LINE_DIAG_BUILD < LINE_CLI_BUILD )); then
+  pass "build-from-source.sh enforces Demantoid-first ordering (dm -> hyperion -> helios -> infinigpu-diag -> client)"
+else
+  fail "build-from-source.sh ordering bug (dm=${LINE_DM_ENSURE}, hyp=${LINE_HYP_BUILD}, hel=${LINE_HEL_BUILD}, diag=${LINE_DIAG_BUILD}, cli=${LINE_CLI_BUILD})"
+fi
 
 echo "==> 4. scripts/generate-gpu-overlay.sh (flags, NVIDIA JSON normalization, .driver_version, Mesa fallback)"
 GPU_SANDBOX="${TMP_ROOT}/gpu-sandbox"
@@ -372,12 +398,13 @@ setup_init_sandbox() {
   chmod +x "$dir/infinibay-init.sh" "$dir/scripts/generate-gpu-overlay.sh"
 
   # Fake prebuilt files so non-upgrade runs don't hit network unless expected
-  mkdir -p "$dir/agent/prebuilt/binaries/linux" "$dir/agent/prebuilt/install" "$dir/hyperion/build" "$dir/helios/target/windows-guest-bundle/linux"
+  mkdir -p "$dir/agent/prebuilt/binaries/linux" "$dir/agent/prebuilt/install" "$dir/hyperion/build" "$dir/helios/target/windows-guest-bundle/linux" "$dir/infinigpu/prebuilt"
   printf '#!/bin/sh\nexit 0\n' > "$dir/agent/prebuilt/binaries/linux/infinibay-agent"
   printf '#!/bin/sh\nexit 0\n' > "$dir/agent/prebuilt/install/install-linux.sh"
   printf '#!/bin/sh\nexit 0\n' > "$dir/hyperion/build/hyperion"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/infinigpu/prebuilt/infinigpu-diag"
   touch "$dir/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz"
-  chmod +x "$dir/agent/prebuilt/binaries/linux/infinibay-agent" "$dir/hyperion/build/hyperion"
+  chmod +x "$dir/agent/prebuilt/binaries/linux/infinibay-agent" "$dir/hyperion/build/hyperion" "$dir/infinigpu/prebuilt/infinigpu-diag"
   cp "${ROOT_DIR}/VERSION" "$dir/.prebuilt-version"
 
   # Mock stage-nvidia-egl.sh
@@ -593,7 +620,7 @@ fi
 
 LOG_HA="$(cat "$MOCK_LOG_HA")"
 ENV_HA="$(cat "${SB_HA}/.env")"
-if [[ -d "${SB_HA}/helios/target/windows-guest-bundle" && -d "${SB_HA}/agent/prebuilt" && -d "${SB_HA}/hyperion/build" ]]; then
+if [[ -d "${SB_HA}/helios/target/windows-guest-bundle" && -d "${SB_HA}/agent/prebuilt" && -d "${SB_HA}/hyperion/build" && -d "${SB_HA}/infinigpu/prebuilt" ]]; then
   pass "HA --init created bind-mount dirs before HA branch"
 else
   fail "HA --init missing bind-mount dirs"

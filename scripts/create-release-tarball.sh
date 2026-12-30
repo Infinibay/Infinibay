@@ -59,6 +59,7 @@ for f in \
   infinibay-cluster.sh \
   infinibay-support-bundle.sh \
   Caddyfile \
+  Dockerfile.dm-toolchain \
   README.md \
   .env.example \
   .dockerignore \
@@ -71,9 +72,16 @@ for f in \
 done
 
 mkdir -p "${STAGE_DIR}/scripts"
-cp -a "${ROOT_DIR}/scripts/generate-gpu-overlay.sh" "${STAGE_DIR}/scripts/"
-[[ -e "${ROOT_DIR}/scripts/release.sh" ]] && cp -a "${ROOT_DIR}/scripts/release.sh" "${STAGE_DIR}/scripts/"
-[[ -e "${ROOT_DIR}/scripts/build-from-source.sh" ]] && cp -a "${ROOT_DIR}/scripts/build-from-source.sh" "${STAGE_DIR}/scripts/"
+for sf in \
+  generate-gpu-overlay.sh \
+  release.sh \
+  build-from-source.sh \
+  build-dm-toolchain.sh \
+  diag-verify \
+  infinibay-guest-diag.sh \
+  infinibay-guest-diag.ps1; do
+  [[ -e "${ROOT_DIR}/scripts/${sf}" ]] && cp -a "${ROOT_DIR}/scripts/${sf}" "${STAGE_DIR}/scripts/"
+done
 
 if [[ -d "${ROOT_DIR}/docs" ]]; then
   mkdir -p "${STAGE_DIR}/docs"
@@ -93,6 +101,8 @@ copy_clean_dir() {
     --exclude='**/node_modules' \
     --exclude='.next' \
     --exclude='target' \
+    --exclude='.dm-cache' \
+    --exclude='**/.dm-cache' \
     --exclude='.env' \
     --exclude='.env.local' \
     --exclude='*.log' \
@@ -111,9 +121,14 @@ copy_clean_dir "backend" --exclude='dist' --exclude='coverage'
 echo "  [+] frontend/ (with harbor)"
 copy_clean_dir "frontend" --exclude='harbor/dist' --exclude='playwright-report' --exclude='test-results'
 
-# 3. InfiniGPU (source + Dockerfile.host + scripts, no target/ or runtime/)
+# 3. InfiniGPU (source + Dockerfile.host + scripts + prebuilt infinigpu-diag, no target/ or runtime/)
 echo "  [+] infinigpu/"
-copy_clean_dir "infinigpu" --exclude='runtime'
+copy_clean_dir "infinigpu" --exclude='runtime' --exclude='prebuilt'
+if [[ -x "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" ]]; then
+  echo "  [+] infinigpu/prebuilt/infinigpu-diag (prebuilt headless diagnostic binary)"
+  mkdir -p "${STAGE_DIR}/infinigpu/prebuilt"
+  cp -a "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" "${STAGE_DIR}/infinigpu/prebuilt/infinigpu-diag"
+fi
 
 # 4. Helios (source + Dockerfile.host + packaging + clean guest bundle without test suites)
 echo "  [+] helios/"
@@ -154,6 +169,10 @@ chmod +x \
   "${STAGE_DIR}/scripts/generate-gpu-overlay.sh" \
   "${STAGE_DIR}/scripts/release.sh" \
   "${STAGE_DIR}/scripts/build-from-source.sh" \
+  "${STAGE_DIR}/scripts/build-dm-toolchain.sh" \
+  "${STAGE_DIR}/scripts/diag-verify" \
+  "${STAGE_DIR}/scripts/infinibay-guest-diag.sh" \
+  "${STAGE_DIR}/infinigpu/prebuilt/infinigpu-diag" \
   "${STAGE_DIR}"/infinigpu/scripts/*.sh 2>/dev/null || true
 
 # Safety verification: make sure zero .git dirs and zero .env secrets slipped in

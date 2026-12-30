@@ -84,7 +84,7 @@ Options:
   --no-gpu          Force CPU-only mode even if a hardware GPU is detected
   --build           Force rebuilding Docker images before starting
   --no-build        Skip building Docker images before starting
-  --build-from-source Compile Demantoid, Hyperion VMM, Agent, and Helios Linux guest stack from source
+  --build-from-source Compile Demantoid, Hyperion VMM, Agent, Helios guest stack, and infinigpu-diag from source
   --no-preflight    Skip running production-preflight after startup
   --admin-email <e> Optional: pre-seed initial Super Admin (otherwise created in browser at /setup)
   --admin-password <p> Optional: pre-seed initial Super Admin password (min 8 chars)
@@ -930,7 +930,8 @@ fi
 mkdir -p \
   "${ROOT_DIR}/agent/prebuilt" \
   "${ROOT_DIR}/hyperion/build" \
-  "${ROOT_DIR}/helios/target/windows-guest-bundle"
+  "${ROOT_DIR}/helios/target/windows-guest-bundle" \
+  "${ROOT_DIR}/infinigpu/prebuilt"
 
 PREBUILT_STAMP_FILE="${ROOT_DIR}/.prebuilt-version"
 REL_VER=""
@@ -938,10 +939,10 @@ if [[ -f "${ROOT_DIR}/VERSION" ]]; then
   REL_VER="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 fi
 
-# Optional full from-source compilation (Demantoid -> Hyperion -> Agent -> Helios Linux guest)
+# Optional full from-source compilation (Demantoid -> Hyperion -> Agent -> Helios guest -> infinigpu-diag)
 if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
   if [[ -x "${ROOT_DIR}/scripts/build-from-source.sh" ]]; then
-    info "Building native runtime components from source (Demantoid, Hyperion, Agent, Helios guest)..."
+    info "Building native runtime components from source (Demantoid, Hyperion, Agent, Helios guest, infinigpu-diag)..."
     "${ROOT_DIR}/scripts/build-from-source.sh" --all
     printf '%s\n' "${REL_VER:-$INFINIBAY_RELEASE_VERSION}" > "$PREBUILT_STAMP_FILE"
   else
@@ -951,7 +952,7 @@ if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
 fi
 
 # Auto-fetch prebuilt runtime bundle (Infinibay Agent binaries/scripts, Hyperion VMM,
-# Helios Linux/Windows guest GPU ICDs) for git-clone installs or version upgrades.
+# Helios Linux/Windows guest GPU ICDs, infinigpu-diag) for git-clone installs or version upgrades.
 INSTALLED_PREBUILT_VER=""
 if [[ -f "$PREBUILT_STAMP_FILE" ]]; then
   INSTALLED_PREBUILT_VER="$(tr -d '[:space:]' < "$PREBUILT_STAMP_FILE")"
@@ -964,7 +965,7 @@ if [[ "$HA_ROLE" != "witness" ]]; then
      || ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
     NEED_PREBUILT="true"
   fi
-  if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" ]]; then
+  if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" || ! -x "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" ]]; then
     NEED_PREBUILT="true"
   fi
   if [[ "$IS_UPGRADE" == "true" && "$DO_BUILD_FROM_SOURCE" != "true" ]]; then
@@ -977,12 +978,13 @@ fi
 if [[ "$NEED_PREBUILT" == "true" && -n "$REL_VER" ]]; then
   PREBUILT_ARCH="$(uname -m)"
   PREBUILT_URL="https://github.com/Infinibay/Infinibay/releases/download/v${REL_VER}/infinibay-v${REL_VER}-prebuilt-linux-${PREBUILT_ARCH}.tar.gz"
-  info "Fetching prebuilt runtime artifacts (Agent, Hyperion VMM, Helios guest drivers) for v${REL_VER}..."
+  info "Fetching prebuilt runtime artifacts (Agent, Hyperion VMM, Helios guest drivers, infinigpu-diag) for v${REL_VER}..."
   PREBUILT_TMP="${ROOT_DIR}/.infinibay-prebuilt.tar.gz.tmp"
   if curl -fsSL --connect-timeout 15 --retry 2 -o "$PREBUILT_TMP" "$PREBUILT_URL"; then
     tar -xzf "$PREBUILT_TMP" -C "${ROOT_DIR}"
     rm -f "$PREBUILT_TMP"
     [[ -f "${ROOT_DIR}/hyperion/build/hyperion" ]] && chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
+    [[ -f "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" ]] && chmod +x "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag"
     printf '%s\n' "$REL_VER" > "$PREBUILT_STAMP_FILE"
     ok "Prebuilt runtime artifacts installed for v${REL_VER}"
   else
@@ -1359,7 +1361,9 @@ if [[ "$HA_MODE" == "true" ]]; then
   echo "==> 4/5 Starting Infinibay HA services (role=${HA_ROLE})..."
   if [[ "$USE_GPU" == "true" && "$DO_BUILD" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
     info "Ensuring shared Demantoid compiler toolchain image (infinibay-dm-toolchain:local)..."
-    "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+    DM_TC_FLAG="--if-missing"
+    [[ "$DO_BUILD_FROM_SOURCE" == "true" ]] && DM_TC_FLAG="--force"
+    "${ROOT_DIR}/scripts/build-dm-toolchain.sh" "$DM_TC_FLAG"
   fi
   UP_ARGS=(up -d --remove-orphans)
   if [[ "$DO_BUILD" == "true" ]]; then
@@ -1460,7 +1464,9 @@ ok "Docker Compose configuration is valid"
 echo "==> 4/7 Starting Infinibay services (${MODE} mode)..."
 if [[ "$USE_GPU" == "true" && "$DO_BUILD" == "true" && -x "${ROOT_DIR}/scripts/build-dm-toolchain.sh" ]]; then
   info "Ensuring shared Demantoid compiler toolchain image (infinibay-dm-toolchain:local)..."
-  "${ROOT_DIR}/scripts/build-dm-toolchain.sh" --if-missing
+  DM_TC_FLAG="--if-missing"
+  [[ "$DO_BUILD_FROM_SOURCE" == "true" ]] && DM_TC_FLAG="--force"
+  "${ROOT_DIR}/scripts/build-dm-toolchain.sh" "$DM_TC_FLAG"
 fi
 UP_ARGS=(up -d --remove-orphans)
 if [[ "$DO_BUILD" == "true" ]]; then

@@ -5,8 +5,9 @@
 #   2. Infinibay Guest Agent (`agent/prebuilt/binaries/linux/{infinibay-agent,hyperbus-bridge}` + scripts)
 #   3. Helios Linux Guest GPU Stack (`helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz`)
 #      using pure-Demantoid `helios-guest-agent`, `helios-ctl`, and `libhelios_vk_icd.so`
-#   4. Optional: Shared Demantoid Docker toolchain image (`infinibay-dm-toolchain:local`) via `--dm-toolchain`
-#   5. Optional: Native Desktop Client (`infinigpu-client` with verified `dm/infinigpu-client-core`) via `--client`
+#   4. InfiniGPU Headless Diagnostic Binary (`infinigpu/prebuilt/infinigpu-diag`) via `dm build --verified -O3`
+#   5. Optional: Shared Demantoid Docker toolchain image (`infinibay-dm-toolchain:local`) via `--dm-toolchain`
+#   6. Optional: Native Desktop Client (`infinigpu-client` with verified `dm/infinigpu-client-core`) via `--client`
 #
 # Note: Docker Compose already builds `core`, `backend`, `frontend` (+ `harbor`),
 # `infinigpu-host` (Demantoid), and `helios-host` (Demantoid) from source automatically
@@ -26,6 +27,7 @@ DEMANTOID_DIR="${DEMANTOID_DIR:-${ROOT_DIR}/.build-tools/demantoid}"
 BUILD_HYPERION=false
 BUILD_AGENT=false
 BUILD_HELIOS_GUEST=false
+BUILD_INFINIGPU_DIAG=false
 BUILD_DM_TOOLCHAIN=false
 BUILD_CLIENT=false
 EXPLICIT_TARGETS=false
@@ -35,23 +37,25 @@ usage() {
 Usage: ./scripts/build-from-source.sh [options]
 
 Options:
-  --all           Build Demantoid, Hyperion, Agent, and Helios Linux guest stack (default)
-  --dm-toolchain  Build shared Docker toolchain image (infinibay-dm-toolchain:local)
-  --hyperion      Build Demantoid compiler (if missing) + hyperion/build/hyperion
-  --agent         Build Linux guest agent + hyperbus-bridge into agent/prebuilt/
-  --helios-guest  Build Helios Linux guest stack (helios-guest-agent, helios-ctl, ICD) via Demantoid
-  --client        Also build native desktop viewer (infinigpu-client + verified dm_core) locally
-  -h, --help      Show this help message
+  --all            Build Demantoid, Hyperion, Agent, Helios Linux guest stack, and infinigpu-diag (default)
+  --dm-toolchain   Build shared Docker toolchain image (infinibay-dm-toolchain:local)
+  --hyperion       Build Demantoid compiler (if missing) + hyperion/build/hyperion
+  --agent          Build Linux guest agent + hyperbus-bridge into agent/prebuilt/
+  --helios-guest   Build Helios Linux guest stack (helios-guest-agent, helios-ctl, ICD) via Demantoid
+  --infinigpu-diag Build pure-Demantoid headless diagnostic probe (infinigpu/prebuilt/infinigpu-diag)
+  --client         Also build native desktop viewer (infinigpu-client + verified dm_core) locally
+  -h, --help       Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --all) BUILD_HYPERION=true; BUILD_AGENT=true; BUILD_HELIOS_GUEST=true; EXPLICIT_TARGETS=true; shift ;;
+    --all) BUILD_HYPERION=true; BUILD_AGENT=true; BUILD_HELIOS_GUEST=true; BUILD_INFINIGPU_DIAG=true; EXPLICIT_TARGETS=true; shift ;;
     --dm-toolchain) BUILD_DM_TOOLCHAIN=true; EXPLICIT_TARGETS=true; shift ;;
     --hyperion) BUILD_HYPERION=true; EXPLICIT_TARGETS=true; shift ;;
     --agent) BUILD_AGENT=true; EXPLICIT_TARGETS=true; shift ;;
     --helios-guest) BUILD_HELIOS_GUEST=true; EXPLICIT_TARGETS=true; shift ;;
+    --infinigpu-diag) BUILD_INFINIGPU_DIAG=true; EXPLICIT_TARGETS=true; shift ;;
     --client) BUILD_CLIENT=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -62,6 +66,7 @@ if [[ "$EXPLICIT_TARGETS" != "true" ]]; then
   BUILD_HYPERION=true
   BUILD_AGENT=true
   BUILD_HELIOS_GUEST=true
+  BUILD_INFINIGPU_DIAG=true
 fi
 
 require_cmd() {
@@ -71,12 +76,11 @@ require_cmd() {
   fi
 }
 
-require_cmd cargo "Install Rust via https://rustup.rs"
 require_cmd git "Install git via your package manager."
 
 # ── 0. Demantoid Compiler (`dm`) + Pure-Rust Runtime (always Step 0) ─────────
 ensure_dm_compiler() {
-  echo "==> [0/4] Ensuring Demantoid compiler (dm) + pure-Rust runtime..."
+  echo "==> [0/5] Ensuring Demantoid compiler (dm) + pure-Rust runtime..."
 
   local dm_src_dir=""
   for candidate in \
@@ -108,6 +112,7 @@ ensure_dm_compiler() {
     else
       echo "  -> Compiling Demantoid from local checkout (${dm_src_dir})..."
     fi
+    require_cmd cargo "Install Rust via https://rustup.rs"
     (cd "$dm_src_dir" && cargo build --release --locked -p demantoid-cli \
       && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core)
     DM_BIN="${dm_src_dir}/target/release/dm"
@@ -115,6 +120,7 @@ ensure_dm_compiler() {
 
   # Ensure libdemantoid_rt.a exists if we have a source tree
   if [[ -n "$dm_src_dir" && ! -f "${dm_src_dir}/target/release/libdemantoid_rt.a" ]]; then
+    require_cmd cargo "Install Rust via https://rustup.rs"
     (cd "$dm_src_dir" && RUSTFLAGS="-C relocation-model=pic" cargo build --release --locked -p demantoid-rt -p demantoid-rt-core)
   fi
 
@@ -138,7 +144,7 @@ fi
 
 # ── 1. Hyperion VMM (Demantoid) ──────────────────────────────────────────────
 if [[ "$BUILD_HYPERION" == "true" ]]; then
-  echo "==> [1/4] Building Hyperion VMM from source (Demantoid)..."
+  echo "==> [1/5] Building Hyperion VMM from source (Demantoid)..."
   mkdir -p "${ROOT_DIR}/hyperion/build"
   (cd "${ROOT_DIR}/hyperion" && "$DM_BIN" build -O3 src/main.dm -o build/hyperion)
   chmod +x "${ROOT_DIR}/hyperion/build/hyperion"
@@ -147,7 +153,8 @@ fi
 
 # ── 2. Infinibay Guest Agent (Linux + optional Windows via mingw) ────────────
 if [[ "$BUILD_AGENT" == "true" ]]; then
-  echo "==> [2/4] Building Infinibay Guest Agent from source..."
+  echo "==> [2/5] Building Infinibay Guest Agent from source..."
+  require_cmd cargo "Install Rust via https://rustup.rs"
   mkdir -p "${ROOT_DIR}/agent/prebuilt/binaries/linux" \
            "${ROOT_DIR}/agent/prebuilt/binaries/windows" \
            "${ROOT_DIR}/agent/prebuilt/install"
@@ -183,7 +190,7 @@ fi
 
 # ── 3. Helios Linux Guest GPU Stack (Demantoid-first) ────────────────────────
 if [[ "$BUILD_HELIOS_GUEST" == "true" ]]; then
-  echo "==> [3/4] Building Helios Linux guest stack from source (Demantoid)..."
+  echo "==> [3/5] Building Helios Linux guest stack from source (Demantoid)..."
   LINUX_BUNDLE_DIR="${ROOT_DIR}/helios/target/windows-guest-bundle/linux"
   mkdir -p "${LINUX_BUNDLE_DIR}"
 
@@ -244,9 +251,22 @@ EOF
   echo "  [OK] Built ${LINUX_BUNDLE_DIR}/helios-guest-linux.tar.gz"
 fi
 
-# ── 4. Optional: Native InfiniGPU Desktop Client (links verified dm_core) ────
+# ── 4. InfiniGPU Headless Diagnostic Binary (pure Demantoid) ─────────────────
+if [[ "$BUILD_INFINIGPU_DIAG" == "true" ]]; then
+  echo "==> [4/5] Building InfiniGPU headless diagnostic binary (Demantoid)..."
+  mkdir -p "${ROOT_DIR}/infinigpu/prebuilt"
+  (cd "${ROOT_DIR}/infinigpu/dm/infinigpu-client-core" \
+    && "$DM_BIN" verify --check-lock specs.lock src/main.dm \
+    && "$DM_BIN" build --verified -O3 -o "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" src/main.dm)
+  chmod +x "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag"
+  "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" --self-test
+  echo "  [OK] Built & self-tested ${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag"
+fi
+
+# ── 5. Optional: Native InfiniGPU Desktop Client (links verified dm_core) ────
 if [[ "$BUILD_CLIENT" == "true" ]]; then
-  echo "==> [4/4] Building native infinigpu-client desktop viewer (DM_BIN=${DM_BIN})..."
+  echo "==> [5/5] Building native infinigpu-client desktop viewer (DM_BIN=${DM_BIN})..."
+  require_cmd cargo "Install Rust via https://rustup.rs"
   (cd "${ROOT_DIR}/infinigpu" && cargo build --release --locked -p infinigpu-client)
   echo "  [OK] Built ${ROOT_DIR}/infinigpu/target/release/infinigpu-client"
 fi

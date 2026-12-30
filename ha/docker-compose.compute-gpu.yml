@@ -30,6 +30,7 @@ services:
       - hyperion_fb:/dev/shm/hyperion
       - ./hyperion/build:/usr/local/lib/hyperion:ro
       - ./helios/target/windows-guest-bundle:/opt/infinibay/helios-guest-win:ro
+      - ./infinigpu/prebuilt:/opt/infinibay/infinigpu-prebuilt:ro
     ports:
       - "127.0.0.1:5900-5915:5900-5915"
       - "127.0.0.1:6000-6015:6000-6015"
