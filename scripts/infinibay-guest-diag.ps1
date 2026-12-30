@@ -14,7 +14,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$OutputPath = "infinibay-guest-diag.json"
+    [Alias('OutFile')]
+    [string]$OutputPath = "infinibay-guest-diag.json",
+    [switch]$Stdout
 )
 
 Set-StrictMode -Version Latest
@@ -279,6 +281,11 @@ $payload = [ordered]@{
 $jsonText = $payload | ConvertTo-Json -Depth 4
 # Final guest-side PII sweep across the entire serialized JSON
 $jsonText = Scrub-DiagText $jsonText
+
+if ($Stdout -or $OutputPath -eq "-" -or $env:INFINIBAY_DIAG_STDOUT -eq "1") {
+    Write-Output $jsonText
+    return
+}
 
 [System.IO.File]::WriteAllText($OutputPath, $jsonText + "`n", (New-Object System.Text.UTF8Encoding($false)))
 

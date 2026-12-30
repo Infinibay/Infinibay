@@ -9,7 +9,27 @@
 
 set -euo pipefail
 
-OUTPUT_PATH="${1:-infinibay-guest-diag.json}"
+OUTPUT_PATH=""
+if [[ "${INFINIBAY_DIAG_STDOUT:-}" == "1" ]]; then
+  OUTPUT_PATH="-"
+elif [[ $# -ge 1 ]]; then
+  case "$1" in
+    --stdout|-)
+      OUTPUT_PATH="-"
+      ;;
+    --out|-o)
+      OUTPUT_PATH="${2:-infinibay-guest-diag.json}"
+      ;;
+    *)
+      OUTPUT_PATH="$1"
+      ;;
+  esac
+elif [[ ! -t 1 ]]; then
+  # Non-interactive piped stdout (e.g. `curl ... | bash | curl -X POST ...`) emits pure JSON
+  OUTPUT_PATH="-"
+else
+  OUTPUT_PATH="infinibay-guest-diag.json"
+fi
 
 scrub_text() {
   local s="${1:-}"
@@ -187,7 +207,7 @@ fi
 
 GENERATED_UTC="$(date -u +%Y-%m-%d)"
 
-cat > "$OUTPUT_PATH" <<EOF
+JSON_PAYLOAD="$(cat <<EOF
 {
   "schema_version": "infinibay.guest-diag.v1",
   "os": "linux",
@@ -210,6 +230,14 @@ cat > "$OUTPUT_PATH" <<EOF
   }
 }
 EOF
+)"
+
+if [[ "$OUTPUT_PATH" == "-" ]]; then
+  printf '%s\n' "$JSON_PAYLOAD"
+  exit 0
+fi
+
+printf '%s\n' "$JSON_PAYLOAD" > "$OUTPUT_PATH"
 
 printf '[infinibay-guest-diag] Wrote Zero-PII offline diagnostic report to: %s\n' "$OUTPUT_PATH"
 printf '  infiniservice=%s | helios-guest-agent=%s | helios_shm=%s (dev=%s, broker=%s)\n' \
