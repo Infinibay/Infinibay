@@ -108,12 +108,12 @@ if [[ -d /sys/module/helios_shm ]] || (command -v lsmod >/dev/null 2>&1 && lsmod
 fi
 
 HELIOS_SHM_DEV_PRESENT="false"
-if [[ -e /dev/helios-shm0 ]]; then
+if [[ -e /dev/helios-shm0 || -e /dev/helios_shm0 || -e /dev/helios_shm ]]; then
   HELIOS_SHM_DEV_PRESENT="true"
 fi
 
 HELIOS_BROKER_SOCK_PRESENT="false"
-if [[ -S /run/helios/broker.sock ]]; then
+if [[ -S /run/helios/guest-broker.sock || -S /run/helios/broker.sock ]]; then
   HELIOS_BROKER_SOCK_PRESENT="true"
 fi
 
@@ -123,6 +123,7 @@ HELIOS_VK_ICD_SO_PRESENT="false"
 ICD_JSON_PATH=""
 for candidate in \
   /usr/share/vulkan/icd.d/helios_icd.x86_64.json \
+  /usr/share/vulkan/icd.d/helios_icd.aarch64.json \
   /usr/share/vulkan/icd.d/helios_icd.json \
   /etc/vulkan/icd.d/helios_icd.x86_64.json \
   /etc/vulkan/icd.d/helios_icd.json; do
@@ -144,6 +145,7 @@ if [[ "$HELIOS_VK_ICD_SO_PRESENT" == "false" ]]; then
   for lib in \
     /usr/lib64/libhelios_vk_icd.so \
     /usr/lib/x86_64-linux-gnu/libhelios_vk_icd.so \
+    /usr/lib/aarch64-linux-gnu/libhelios_vk_icd.so \
     /usr/lib/libhelios_vk_icd.so \
     /usr/local/lib/libhelios_vk_icd.so; do
     if [[ -r "$lib" ]]; then
@@ -158,13 +160,51 @@ if [[ "$VULKAN_ICD_JSON_PRESENT" == "true" && "$HELIOS_VK_ICD_SO_PRESENT" == "tr
   KHRONOS_REG_OK="true"
 fi
 
-# 5. vulkaninfo --summary driver name
+# 5. vulkaninfo --summary driver/renderer & OpenGL/Zink renderer (read-only, Zero-PII)
 VULKAN_DRIVER_NAME="unavailable"
+LINUX_VK_RENDERER="unavailable"
+VULKANINFO_AVAILABLE="false"
 if command -v vulkaninfo >/dev/null 2>&1; then
-  VK_OUT="$(timeout 3 vulkaninfo --summary 2>/dev/null || true)"
-  DRV_LINE="$(printf '%s\n' "$VK_OUT" | awk -F= '/deviceName|driverName/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if ($2!="") {print $2; exit}}' || true)"
-  if [[ -n "$DRV_LINE" ]]; then
+  VULKANINFO_AVAILABLE="true"
+  VK_OUT="$(timeout 4 vulkaninfo --summary 2>/dev/null || true)"
+  DEV_LINE="$(printf '%s\n' "$VK_OUT" | awk -F= '/deviceName/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if ($2!="") {print $2; exit}}' || true)"
+  DRV_LINE="$(printf '%s\n' "$VK_OUT" | awk -F= '/driverName/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if ($2!="") {print $2; exit}}' || true)"
+  if [[ -n "$DEV_LINE" ]]; then
+    LINUX_VK_RENDERER="$DEV_LINE"
+    VULKAN_DRIVER_NAME="$DEV_LINE"
+  elif [[ -n "$DRV_LINE" ]]; then
+    LINUX_VK_RENDERER="$DRV_LINE"
     VULKAN_DRIVER_NAME="$DRV_LINE"
+  fi
+fi
+
+LINUX_GL_RENDERER="unavailable"
+if command -v glxinfo >/dev/null 2>&1; then
+  GLX_LINE="$(timeout 4 glxinfo -B 2>/dev/null | awk '/OpenGL renderer string:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
+  if [[ -n "$GLX_LINE" ]]; then
+    LINUX_GL_RENDERER="$GLX_LINE"
+  fi
+fi
+if [[ "$LINUX_GL_RENDERER" == "unavailable" ]] && command -v eglinfo >/dev/null 2>&1; then
+  EGL_LINE="$(timeout 4 eglinfo -B 2>/dev/null | awk '/OpenGL (core profile |ES profile )?renderer( string)?:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
+  if [[ -n "$EGL_LINE" ]]; then
+    LINUX_GL_RENDERER="$EGL_LINE"
+  fi
+fi
+
+LINUX_ZINK_ACTIVE="false"
+if [[ "${LINUX_GL_RENDERER,,}" == *"zink"* ]]; then
+  LINUX_ZINK_ACTIVE="true"
+fi
+
+LINUX_HELIOS_ICD_OK="false"
+if [[ "$KHRONOS_REG_OK" == "true" ]]; then
+  if [[ "$VULKANINFO_AVAILABLE" == "true" ]]; then
+    if [[ "$LINUX_VK_RENDERER" != "unavailable" && "${LINUX_VK_RENDERER,,}" != *"llvmpipe"* && "${LINUX_VK_RENDERER,,}" != *"lavapipe"* ]]; then
+      LINUX_HELIOS_ICD_OK="true"
+    fi
+  elif [[ "$HELIOS_BROKER_SOCK_PRESENT" == "true" ]]; then
+    LINUX_HELIOS_ICD_OK="true"
   fi
 fi
 
@@ -224,6 +264,10 @@ JSON_PAYLOAD="$(cat <<EOF
     "helios_vk_icd_so_present": $HELIOS_VK_ICD_SO_PRESENT,
     "khronos_reg_ok": $KHRONOS_REG_OK,
     "vulkan_driver_name": "$(json_escape "$VULKAN_DRIVER_NAME")",
+    "linux_vk_renderer": "$(json_escape "$LINUX_VK_RENDERER")",
+    "linux_gl_renderer": "$(json_escape "$LINUX_GL_RENDERER")",
+    "linux_zink_active": $LINUX_ZINK_ACTIVE,
+    "linux_helios_icd_ok": $LINUX_HELIOS_ICD_OK,
     "display_server": "$(json_escape "$DISPLAY_SERVER")",
     "pipewire_sink_state": "$(json_escape "$PIPEWIRE_SINK_STATE")",
     "hvci_enabled": false
@@ -242,5 +286,5 @@ printf '%s\n' "$JSON_PAYLOAD" > "$OUTPUT_PATH"
 printf '[infinibay-guest-diag] Wrote Zero-PII offline diagnostic report to: %s\n' "$OUTPUT_PATH"
 printf '  infiniservice=%s | helios-guest-agent=%s | helios_shm=%s (dev=%s, broker=%s)\n' \
   "$INFINISERVICE_STATE" "$HELIOS_AGENT_STATE" "$HELIOS_SHM_LOADED" "$HELIOS_SHM_DEV_PRESENT" "$HELIOS_BROKER_SOCK_PRESENT"
-printf '  khronos_reg_ok=%s (json=%s, so=%s, driver=%s) | display=%s | pipewire=%s\n' \
-  "$KHRONOS_REG_OK" "$VULKAN_ICD_JSON_PRESENT" "$HELIOS_VK_ICD_SO_PRESENT" "$VULKAN_DRIVER_NAME" "$DISPLAY_SERVER" "$PIPEWIRE_SINK_STATE"
+printf '  khronos_reg_ok=%s (json=%s, so=%s, vk=%s, gl=%s, zink=%s, icd_ok=%s) | display=%s | pipewire=%s\n' \
+  "$KHRONOS_REG_OK" "$VULKAN_ICD_JSON_PRESENT" "$HELIOS_VK_ICD_SO_PRESENT" "$LINUX_VK_RENDERER" "$LINUX_GL_RENDERER" "$LINUX_ZINK_ACTIVE" "$LINUX_HELIOS_ICD_OK" "$DISPLAY_SERVER" "$PIPEWIRE_SINK_STATE"
