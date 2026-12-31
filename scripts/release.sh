@@ -454,7 +454,7 @@ def cmd_fetch():
         root / "helios" / "target" / "windows-guest-bundle" / "linux" / "helios-guest-linux.tar.gz",
         root / "infinigpu" / "prebuilt" / "infinigpu-diag",
     ]
-    if any(not p.is_file() for p in required_runtime_files):
+    if os.environ.get("INFINIBAY_SKIP_PREBUILT_FETCH") != "1" and any(not p.is_file() for p in required_runtime_files):
         rel_tag = f"v{manifest['release']}"
         arch = os.uname().machine
         bundle_name = f"infinibay-{rel_tag}-prebuilt-linux-{arch}.tar.gz"

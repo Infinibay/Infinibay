@@ -479,10 +479,13 @@ exit 0
 EOF
   chmod +x "$dir/bin/ss"
 
-  # Mock curl to track prebuilt bundle downloads and return valid empty tar.gz
+  # Mock curl to track prebuilt bundle downloads and return valid empty tar.gz (or fail when MOCK_CURL_FAIL=1)
   cat > "$dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "CURL: $*" >> "${MOCK_LOG}"
+if [[ "${MOCK_CURL_FAIL:-0}" == "1" ]]; then
+  exit 22
+fi
 out=""
 prev=""
 for a in "$@"; do
@@ -595,6 +598,30 @@ assert_contains "--upgrade / stale .prebuilt-version fetches prebuilt bundle" "p
 EXPECTED_VER="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 ACTUAL_STAMP="$(tr -d '[:space:]' < "${SB2}/.prebuilt-version")"
 assert_eq ".prebuilt-version updated to VERSION after fetch" "$EXPECTED_VER" "$ACTUAL_STAMP"
+
+# 6c2. Prebuilt 404 with missing native binaries falls back automatically to scripts/build-from-source.sh --all
+SB2B="${TMP_ROOT}/sb-source-fallback"
+setup_init_sandbox "$SB2B"
+MOCK_LOG2B="${SB2B}/mock.log"
+touch "$MOCK_LOG2B"
+rm -f "${SB2B}/hyperion/build/hyperion" "${SB2B}/.prebuilt-version"
+mkdir -p "${SB2B}/scripts"
+cat > "${SB2B}/scripts/build-from-source.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "BUILD_FROM_SOURCE: $*" >> "${MOCK_LOG}"
+mkdir -p "$(dirname "$0")/../hyperion/build"
+printf '#!/bin/sh\nexit 0\n' > "$(dirname "$0")/../hyperion/build/hyperion"
+chmod +x "$(dirname "$0")/../hyperion/build/hyperion"
+exit 0
+EOF
+chmod +x "${SB2B}/scripts/build-from-source.sh"
+env PATH="${SB2B}/bin:/usr/bin:/bin" MOCK_LOG="$MOCK_LOG2B" MOCK_CURL_FAIL=1 SKIP_VIRTIO_DOWNLOAD=true \
+  "${SB2B}/infinibay-init.sh" --prod --no-gpu --no-build --no-preflight -y </dev/null >/dev/null 2>&1
+LOG2B="$(cat "$MOCK_LOG2B")"
+ENV2B="$(cat "${SB2B}/.env")"
+assert_contains "prebuilt 404 triggers automatic build-from-source.sh --all fallback" "BUILD_FROM_SOURCE: --all" "$LOG2B"
+assert_contains "source-build fallback enables INFINIBAY_HYPERVISOR=hyperion" "INFINIBAY_HYPERVISOR=hyperion" "$ENV2B"
+assert_eq "source-build fallback stamps .prebuilt-version" "$EXPECTED_VER" "$(tr -d '[:space:]' < "${SB2B}/.prebuilt-version")"
 
 # 6d. HA --init + --gpu (if /dev/dri exists) + DB seed + pre-HA dirs + compute-agent GPU overlay
 SB_HA="${TMP_ROOT}/sb-ha"

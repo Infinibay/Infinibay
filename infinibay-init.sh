@@ -499,12 +499,16 @@ fi
 
 # Sync component repositories from release-manifest.json if requested or missing
 if [[ "$NEED_RELEASE_FETCH" == "true" ]]; then
+  RELEASE_FETCH_ENV=()
+  if [[ "$DO_BUILD_FROM_SOURCE" == "true" ]]; then
+    RELEASE_FETCH_ENV=(env INFINIBAY_SKIP_PREBUILT_FETCH=1)
+  fi
   if [[ "$DO_FETCH" == "true" ]]; then
     info "Syncing component repositories to exact tags from release-manifest.json..."
-    "${ROOT_DIR}/scripts/release.sh" fetch
+    "${RELEASE_FETCH_ENV[@]}" "${ROOT_DIR}/scripts/release.sh" fetch
   elif [[ ! -d "${ROOT_DIR}/backend" || ! -d "${ROOT_DIR}/frontend" || ! -d "${ROOT_DIR}/core" ]]; then
     if confirm_prompt "Component source directories are missing. Fetch exact tags from release-manifest.json now?" "Y"; then
-      "${ROOT_DIR}/scripts/release.sh" fetch
+      "${RELEASE_FETCH_ENV[@]}" "${ROOT_DIR}/scripts/release.sh" fetch
     else
       err "Component directories (backend/, frontend/, core/) are required. Run './scripts/release.sh fetch' or download a release tarball."
       exit 1
@@ -989,7 +993,28 @@ if [[ "$NEED_PREBUILT" == "true" && -n "$REL_VER" ]]; then
     ok "Prebuilt runtime artifacts installed for v${REL_VER}"
   else
     rm -f "$PREBUILT_TMP"
-    warn "Could not download prebuilt bundle from ${PREBUILT_URL}; continuing with local files."
+    warn "Could not download prebuilt bundle from ${PREBUILT_URL}."
+    MISSING_NATIVE_ARTIFACTS=false
+    if [[ ! -x "${ROOT_DIR}/agent/prebuilt/binaries/linux/infinibay-agent" \
+       || ! -f "${ROOT_DIR}/agent/prebuilt/install/install-linux.sh" \
+       || ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+      MISSING_NATIVE_ARTIFACTS=true
+    fi
+    if [[ "$USE_GPU" == "true" ]] && [[ ! -f "${ROOT_DIR}/helios/target/windows-guest-bundle/linux/helios-guest-linux.tar.gz" || ! -x "${ROOT_DIR}/infinigpu/prebuilt/infinigpu-diag" ]]; then
+      MISSING_NATIVE_ARTIFACTS=true
+    fi
+    if [[ "$MISSING_NATIVE_ARTIFACTS" == "true" && "$DO_BUILD_FROM_SOURCE" != "true" && -x "${ROOT_DIR}/scripts/build-from-source.sh" ]]; then
+      if confirm_prompt "Native runtime artifacts are missing and prebuilt download failed. Build from source now?" "Y"; then
+        info "Falling back to from-source build (Demantoid, Hyperion, Agent, Helios guest, infinigpu-diag)..."
+        "${ROOT_DIR}/scripts/build-from-source.sh" --all
+        printf '%s\n' "${REL_VER:-$INFINIBAY_RELEASE_VERSION}" > "$PREBUILT_STAMP_FILE"
+        ok "Built native runtime artifacts from source for v${REL_VER:-$INFINIBAY_RELEASE_VERSION}"
+      else
+        warn "Continuing with local files (some runtime binaries may be missing)."
+      fi
+    else
+      warn "Continuing with local files."
+    fi
   fi
 fi
 
