@@ -65,14 +65,39 @@ function Get-ServiceSummary {
     }
 }
 
+function Resolve-HeliosDllPath {
+    param(
+        [string]$RegisteredPath,
+        [string]$FallbackDir,
+        [string]$DllName
+    )
+    if (-not [string]::IsNullOrWhiteSpace($RegisteredPath)) {
+        $cand = $RegisteredPath.Trim()
+        if ([System.IO.Path]::IsPathRooted($cand) -and (Test-Path $cand)) {
+            return $cand
+        }
+    }
+    $sysPath = Join-Path $FallbackDir $DllName
+    if (Test-Path $sysPath) {
+        return $sysPath
+    }
+    $storeMatches = @(Get-ChildItem -Path "C:\Windows\System32\DriverStore\FileRepository\helios_kmd.inf_*" -Filter $DllName -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    if ($storeMatches.Count -gt 0) {
+        return $storeMatches[0].FullName
+    }
+    return $null
+}
+
 function Test-SignedSystemDllPair {
     param(
         [string]$Dll64,
-        [string]$Dll32
+        [string]$Dll32,
+        [string]$RegisteredPath64 = "",
+        [string]$RegisteredPath32 = ""
     )
-    $p64 = Join-Path "C:\Windows\System32" $Dll64
-    $p32 = Join-Path "C:\Windows\SysWOW64" $Dll32
-    if (-not (Test-Path $p64) -or -not (Test-Path $p32)) {
+    $p64 = Resolve-HeliosDllPath -RegisteredPath $RegisteredPath64 -FallbackDir "C:\Windows\System32" -DllName $Dll64
+    $p32 = Resolve-HeliosDllPath -RegisteredPath $RegisteredPath32 -FallbackDir "C:\Windows\SysWOW64" -DllName $Dll32
+    if (-not $p64 -or -not $p32) {
         return $false
     }
     try {
@@ -228,6 +253,12 @@ $oglLoaded = $false
 $umd11RegOk = $false
 $umd12RegOk = $false
 $oglRegOk = $false
+$umd11RegPath64 = ""
+$umd11RegPath32 = ""
+$umd12RegPath64 = ""
+$umd12RegPath32 = ""
+$oglRegPath64 = ""
+$oglRegPath32 = ""
 $displayClassPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 if (Test-Path $displayClassPath) {
     $subKeys = @(Get-ChildItem -Path $displayClassPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })
@@ -240,28 +271,70 @@ if (Test-Path $displayClassPath) {
         if ($props.PSObject.Properties['FeatureScore']) {
             $fsVal = [int]$props.FeatureScore
             if ($isHeliosKey -or $wddmVersion -eq "unknown") {
+                # WDDM FeatureScore taxonomy: <= 0xC0 -> 2.7+, <= 0xD1 -> 2.0 (helios_kmd.inf FeatureScore=D1), <= 0xD8 -> 1.3
                 if ($fsVal -le 0xC0) { $wddmVersion = "2.7" }
-                elseif ($fsVal -le 0xD0) { $wddmVersion = "2.0" }
-                else { $wddmVersion = "1.3" }
+                elseif ($fsVal -le 0xD1) { $wddmVersion = "2.0" }
+                elseif ($fsVal -le 0xD8) { $wddmVersion = "1.3" }
+                else { $wddmVersion = "1.2" }
             }
         }
         if ($props.PSObject.Properties['UserModeDriverName']) {
-            $u11 = ([string]$props.UserModeDriverName)
-            if ($u11 -imatch 'helios_umd11') { $umd11Loaded = $true; $umd11RegOk = $true }
+            $umdEntries = @($props.UserModeDriverName | ForEach-Object { [string]$_ })
+            for ($idx = 0; $idx -lt $umdEntries.Count; $idx++) {
+                $entry = $umdEntries[$idx]
+                if ($entry -imatch 'helios_umd11') {
+                    $umd11Loaded = $true
+                    $umd11RegOk = $true
+                    if (-not $umd11RegPath64) { $umd11RegPath64 = $entry }
+                }
+                if ($entry -imatch 'helios_umd12' -and ($idx -eq 3 -or $umdEntries.Count -eq 1 -or $isHeliosKey)) {
+                    $umd12Loaded = $true
+                    $umd12RegOk = $true
+                    if (-not $umd12RegPath64) { $umd12RegPath64 = $entry }
+                }
+            }
+        }
+        if ($props.PSObject.Properties['UserModeDriverNameWow']) {
+            $umdWowEntries = @($props.UserModeDriverNameWow | ForEach-Object { [string]$_ })
+            for ($idx = 0; $idx -lt $umdWowEntries.Count; $idx++) {
+                $entry = $umdWowEntries[$idx]
+                if ($entry -imatch 'helios_umd11_32' -and -not $umd11RegPath32) { $umd11RegPath32 = $entry }
+                if ($entry -imatch 'helios_umd12_32' -and ($idx -eq 3 -or $umdWowEntries.Count -eq 1 -or $isHeliosKey)) {
+                    if (-not $umd12RegPath32) { $umd12RegPath32 = $entry }
+                }
+            }
         }
         if ($props.PSObject.Properties['UserModeDriverNameD3D12']) {
-            $u12 = ([string]$props.UserModeDriverNameD3D12)
-            if ($u12 -imatch 'helios_umd12') { $umd12Loaded = $true; $umd12RegOk = $true }
+            $u12Entries = @($props.UserModeDriverNameD3D12 | ForEach-Object { [string]$_ })
+            foreach ($entry in $u12Entries) {
+                if ($entry -imatch 'helios_umd12') {
+                    $umd12Loaded = $true
+                    $umd12RegOk = $true
+                    if (-not $umd12RegPath64) { $umd12RegPath64 = $entry }
+                }
+            }
         }
         if ($props.PSObject.Properties['OpenGLDriverName']) {
-            $ogl = ([string]$props.OpenGLDriverName)
-            if ($ogl -imatch 'helios_ogl') { $oglLoaded = $true; $oglRegOk = $true }
+            $oglEntries = @($props.OpenGLDriverName | ForEach-Object { [string]$_ })
+            foreach ($entry in $oglEntries) {
+                if ($entry -imatch 'helios_ogl') {
+                    $oglLoaded = $true
+                    $oglRegOk = $true
+                    if (-not $oglRegPath64) { $oglRegPath64 = $entry }
+                }
+            }
+        }
+        if ($props.PSObject.Properties['OpenGLDriverNameWow']) {
+            $oglWowEntries = @($props.OpenGLDriverNameWow | ForEach-Object { [string]$_ })
+            foreach ($entry in $oglWowEntries) {
+                if ($entry -imatch 'helios_ogl_32' -and -not $oglRegPath32) { $oglRegPath32 = $entry }
+            }
         }
     }
 }
-if (-not $umd11Loaded -and (Test-Path "C:\Windows\System32\helios_umd11.dll")) { $umd11Loaded = $true }
-if (-not $umd12Loaded -and (Test-Path "C:\Windows\System32\helios_umd12.dll")) { $umd12Loaded = $true }
-if (-not $oglLoaded -and (Test-Path "C:\Windows\System32\helios_ogl.dll")) { $oglLoaded = $true }
+if (-not $umd11Loaded -and (Resolve-HeliosDllPath -RegisteredPath $umd11RegPath64 -FallbackDir "C:\Windows\System32" -DllName "helios_umd11.dll")) { $umd11Loaded = $true }
+if (-not $umd12Loaded -and (Resolve-HeliosDllPath -RegisteredPath $umd12RegPath64 -FallbackDir "C:\Windows\System32" -DllName "helios_umd12.dll")) { $umd12Loaded = $true }
+if (-not $oglLoaded -and (Resolve-HeliosDllPath -RegisteredPath $oglRegPath64 -FallbackDir "C:\Windows\System32" -DllName "helios_ogl.dll")) { $oglLoaded = $true }
 if ($wddmVersion -eq "unknown" -and $heliosKmdDriver -eq "helios_kmd.sys") {
     $wddmVersion = "2.0"
 }
@@ -353,9 +426,9 @@ foreach ($rp in $regPaths) {
 }
 
 # 7b. Default Zero-Override WDDM 2.x GPU Acceleration Verification (D3D11, OpenGL, D3D12, Vulkan)
-$gpuAccelApiD3d11 = $umd11RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd11.dll" -Dll32 "helios_umd11_32.dll")
-$gpuAccelApiOpengl = $oglRegOk -and (Test-SignedSystemDllPair -Dll64 "helios_ogl.dll" -Dll32 "helios_ogl_32.dll")
-$gpuAccelApiD3d12 = $umd12RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd12.dll" -Dll32 "helios_umd12_32.dll")
+$gpuAccelApiD3d11 = $umd11RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd11.dll" -Dll32 "helios_umd11_32.dll" -RegisteredPath64 $umd11RegPath64 -RegisteredPath32 $umd11RegPath32)
+$gpuAccelApiOpengl = $oglRegOk -and (Test-SignedSystemDllPair -Dll64 "helios_ogl.dll" -Dll32 "helios_ogl_32.dll" -RegisteredPath64 $oglRegPath64 -RegisteredPath32 $oglRegPath32)
+$gpuAccelApiD3d12 = $umd12RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd12.dll" -Dll32 "helios_umd12_32.dll" -RegisteredPath64 $umd12RegPath64 -RegisteredPath32 $umd12RegPath32)
 $gpuAccelApiVulkan = $khronosRegOk
 
 $gpuAccelSoftwareFallback = (
