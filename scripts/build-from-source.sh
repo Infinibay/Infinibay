@@ -187,7 +187,7 @@ if [[ "$BUILD_AGENT" == "true" ]]; then
   if rustup target list --installed 2>/dev/null | grep -q '^x86_64-pc-windows-gnu$' \
      && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     echo "  -> Cross-compiling Windows guest agent (x86_64-pc-windows-gnu)..."
-    (cd "${ROOT_DIR}/agent" && cargo build --release --locked --target x86_64-pc-windows-gnu)
+    (cd "${ROOT_DIR}/agent" && cargo build --release --locked --target x86_64-pc-windows-gnu --bin infiniservice)
     cp -f "${ROOT_DIR}/agent/target/x86_64-pc-windows-gnu/release/infiniservice.exe" \
           "${ROOT_DIR}/agent/prebuilt/binaries/windows/infinibay-agent.exe"
   fi

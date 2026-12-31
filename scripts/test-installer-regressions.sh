@@ -193,6 +193,7 @@ assert_file_contains "create-release-tarball.sh includes infinibay-guest-diag.sh
 assert_file_contains "create-release-tarball.sh includes prebuilt infinigpu-diag" 'infinigpu/prebuilt/infinigpu-diag' "${ROOT_DIR}/scripts/create-release-tarball.sh"
 assert_file_contains "create-release-tarball.sh excludes .dm-cache" "--exclude='\.dm-cache'" "${ROOT_DIR}/scripts/create-release-tarball.sh"
 assert_file_contains "build-from-source.sh copies agent/target/release/hyperbus_bridge" 'agent/target/release/hyperbus_bridge' "${ROOT_DIR}/scripts/build-from-source.sh"
+assert_file_contains "build-from-source.sh scopes Windows agent cross-build to --bin infiniservice" 'cargo build --release --locked --target x86_64-pc-windows-gnu --bin infiniservice' "${ROOT_DIR}/scripts/build-from-source.sh"
 assert_file_not_contains "build-from-source.sh removed nonexistent agent/hyperbus-bridge/Cargo.toml" 'agent/hyperbus-bridge/Cargo\.toml' "${ROOT_DIR}/scripts/build-from-source.sh"
 assert_file_contains "build-from-source.sh builds infinigpu-diag into infinigpu/prebuilt" 'infinigpu/prebuilt/infinigpu-diag' "${ROOT_DIR}/scripts/build-from-source.sh"
 assert_file_contains "release-manifest.json maps helios to demantoid-workspace" '"manifest_type": "demantoid-workspace"' "${ROOT_DIR}/release-manifest.json"
