@@ -3,11 +3,11 @@
   Infinibay Tier 3 Offline Guest Diagnostic Collector (Windows — Read-Only, Zero-PII).
 
 .DESCRIPTION
-  Collects read-only VirtIO/HyperBus/Helios vGPU health signals inside a Windows guest
-  when HyperBus/vsock is unavailable, applies guest-side PII scrubbing (stripping
-  COMPUTERNAME, USERNAME, USERDOMAIN, user profile paths, emails, IPs, and tokens),
-  and writes a compact JSON report (`infinibay-guest-diag.json`) suitable for uploading
-  to POST /api/diagnostics/vms/:id/offline-guest-diag.
+  Collects read-only VirtIO/HyperBus/Helios vGPU and default zero-override WDDM 2.x
+  GPU acceleration health signals inside a Windows guest, applies guest-side PII
+  scrubbing (stripping COMPUTERNAME, USERNAME, USERDOMAIN, user profile paths, emails,
+  IPs, and tokens), and writes a compact JSON report (`infinibay-guest-diag.json`)
+  suitable for uploading to POST /api/diagnostics/vms/:id/offline-guest-diag.
 
   Zero administrative mutations are performed. No screenshots, window titles,
   clipboard contents, or arbitrary process lists are collected.
@@ -62,6 +62,25 @@ function Get-ServiceSummary {
         state = $svc.Status.ToString().ToLowerInvariant()
         startType = $startMode
         dependsOn = $deps
+    }
+}
+
+function Test-SignedSystemDllPair {
+    param(
+        [string]$Dll64,
+        [string]$Dll32
+    )
+    $p64 = Join-Path "C:\Windows\System32" $Dll64
+    $p32 = Join-Path "C:\Windows\SysWOW64" $Dll32
+    if (-not (Test-Path $p64) -or -not (Test-Path $p32)) {
+        return $false
+    }
+    try {
+        $s64 = Get-AuthenticodeSignature -FilePath $p64 -ErrorAction Stop
+        $s32 = Get-AuthenticodeSignature -FilePath $p32 -ErrorAction Stop
+        return ($s64 -and $s64.Status -eq "Valid" -and $s32 -and $s32.Status -eq "Valid")
+    } catch {
+        return $false
     }
 }
 
@@ -141,32 +160,51 @@ if ($shmDevs.Count -gt 0) {
 # 6. helios_vga.sys vs viogpudo.sys & refresh rate (Hz)
 $heliosVgaDriver = "unknown"
 $heliosVgaHz = 0
+$onlyBasicDisplayActive = $false
 $videoControllers = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue)
+$sawAnyNonBasicVc = $false
+$sawBasicVc = $false
 foreach ($vc in $videoControllers) {
     $desc = [string]($vc.Name + " " + $vc.InstalledDisplayDrivers)
     if ($desc -imatch 'helios_kmd') {
         $heliosVgaDriver = "helios_kmd.sys"
+        $sawAnyNonBasicVc = $true
     } elseif ($desc -imatch 'helios_vga|helios' -and $heliosVgaDriver -ne "helios_kmd.sys") {
         $heliosVgaDriver = "helios_vga.sys"
+        $sawAnyNonBasicVc = $true
     } elseif ($desc -imatch 'viogpudo|virtio' -and $heliosVgaDriver -eq "unknown") {
         $heliosVgaDriver = "viogpudo.sys"
-    } elseif ($desc -imatch 'basicdisplay|microsoft basic display' -and $heliosVgaDriver -eq "unknown") {
-        $heliosVgaDriver = "basicdisplay.sys"
+        $sawAnyNonBasicVc = $true
+    } elseif ($desc -imatch 'basicdisplay|microsoft basic display|microsoft basic render') {
+        $sawBasicVc = $true
+        if ($heliosVgaDriver -eq "unknown") {
+            $heliosVgaDriver = "basicdisplay.sys"
+        }
     }
     if ($vc.CurrentRefreshRate -and [int]$vc.CurrentRefreshRate -gt $heliosVgaHz) {
         $heliosVgaHz = [int]$vc.CurrentRefreshRate
     }
 }
+if ($sawBasicVc -and -not $sawAnyNonBasicVc) {
+    $onlyBasicDisplayActive = $true
+}
 
 # 6b. Unified WDDM 2.x KMD (PCI VEN_4859&DEV_0201 / helios_kmd.sys), UMDs, TDR 4101 & Minidumps (Zero-PII)
 $heliosKmdDriver = "missing"
+$wddmPciDeviceOk = $false
 $kmdDevs = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
     ($_.PNPDeviceID -match 'VEN_4859&DEV_0201') -or ($_.Service -ieq 'helios_kmd')
 })
 if ($kmdDevs.Count -gt 0) {
-    $kmdSvc = [string]$kmdDevs[0].Service
+    $kmdDev = $kmdDevs[0]
+    $kmdSvc = [string]$kmdDev.Service
+    $kmdErrCode = if ($null -ne $kmdDev.ConfigManagerErrorCode) { [int]$kmdDev.ConfigManagerErrorCode } else { -1 }
+    $kmdStatusStr = [string]$kmdDev.Status
     if ($kmdSvc -imatch 'helios_kmd') {
         $heliosKmdDriver = "helios_kmd.sys"
+        if ($kmdStatusStr -ieq 'OK' -and $kmdErrCode -eq 0) {
+            $wddmPciDeviceOk = $true
+        }
     } elseif ($kmdSvc -imatch 'basicdisplay') {
         $heliosKmdDriver = "basicdisplay.sys"
     } elseif ($kmdSvc) {
@@ -187,6 +225,9 @@ $wddmVersion = "unknown"
 $umd11Loaded = $false
 $umd12Loaded = $false
 $oglLoaded = $false
+$umd11RegOk = $false
+$umd12RegOk = $false
+$oglRegOk = $false
 $displayClassPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 if (Test-Path $displayClassPath) {
     $subKeys = @(Get-ChildItem -Path $displayClassPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' })
@@ -206,15 +247,15 @@ if (Test-Path $displayClassPath) {
         }
         if ($props.PSObject.Properties['UserModeDriverName']) {
             $u11 = ([string]$props.UserModeDriverName)
-            if ($u11 -imatch 'helios_umd11') { $umd11Loaded = $true }
+            if ($u11 -imatch 'helios_umd11') { $umd11Loaded = $true; $umd11RegOk = $true }
         }
         if ($props.PSObject.Properties['UserModeDriverNameD3D12']) {
             $u12 = ([string]$props.UserModeDriverNameD3D12)
-            if ($u12 -imatch 'helios_umd12') { $umd12Loaded = $true }
+            if ($u12 -imatch 'helios_umd12') { $umd12Loaded = $true; $umd12RegOk = $true }
         }
         if ($props.PSObject.Properties['OpenGLDriverName']) {
             $ogl = ([string]$props.OpenGLDriverName)
-            if ($ogl -imatch 'helios_ogl') { $oglLoaded = $true }
+            if ($ogl -imatch 'helios_ogl') { $oglLoaded = $true; $oglRegOk = $true }
         }
     }
 }
@@ -223,6 +264,25 @@ if (-not $umd12Loaded -and (Test-Path "C:\Windows\System32\helios_umd12.dll")) {
 if (-not $oglLoaded -and (Test-Path "C:\Windows\System32\helios_ogl.dll")) { $oglLoaded = $true }
 if ($wddmVersion -eq "unknown" -and $heliosKmdDriver -eq "helios_kmd.sys") {
     $wddmVersion = "2.0"
+}
+
+$wddmDriverVersionMajor = 0
+if ($wddmVersion -match '^(\d+)') {
+    $wddmDriverVersionMajor = [int]$Matches[1]
+}
+
+# Check UmdAllowList restriction (non-empty allowlist restricts DWM/browsers from default HW accel)
+$wddmAllowlistRestrictingDefaults = $false
+try {
+    $heliosReg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Infinibay\Helios" -Name "UmdAllowList" -ErrorAction SilentlyContinue
+    if ($heliosReg -and $heliosReg.UmdAllowList) {
+        $entries = @($heliosReg.UmdAllowList | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($entries.Count -gt 0) {
+            $wddmAllowlistRestrictingDefaults = $true
+        }
+    }
+} catch {
+    $wddmAllowlistRestrictingDefaults = $false
 }
 
 $tdr4101Count = 0
@@ -291,6 +351,41 @@ foreach ($rp in $regPaths) {
         }
     }
 }
+
+# 7b. Default Zero-Override WDDM 2.x GPU Acceleration Verification (D3D11, OpenGL, D3D12, Vulkan)
+$gpuAccelApiD3d11 = $umd11RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd11.dll" -Dll32 "helios_umd11_32.dll")
+$gpuAccelApiOpengl = $oglRegOk -and (Test-SignedSystemDllPair -Dll64 "helios_ogl.dll" -Dll32 "helios_ogl_32.dll")
+$gpuAccelApiD3d12 = $umd12RegOk -and (Test-SignedSystemDllPair -Dll64 "helios_umd12.dll" -Dll32 "helios_umd12_32.dll")
+$gpuAccelApiVulkan = $khronosRegOk
+
+$gpuAccelSoftwareFallback = (
+    ($heliosKmdDriver -eq "basicdisplay.sys") -or
+    ($dxdiagD3dAccel -eq "disabled") -or
+    ($dxdiagD3dAccel -eq "warp") -or
+    $onlyBasicDisplayActive
+)
+
+$gpuAccelMode = "unavailable"
+if ($gpuAccelSoftwareFallback) {
+    $gpuAccelMode = "software"
+} elseif ($wddmPciDeviceOk -and $wddmDriverVersionMajor -ge 2 -and ($gpuAccelApiD3d11 -or $gpuAccelApiOpengl -or $gpuAccelApiD3d12)) {
+    $gpuAccelMode = "helios-wddm2"
+} elseif (-not $wddmPciDeviceOk -and $gpuAccelApiVulkan) {
+    $gpuAccelMode = "legacy-vk-only"
+}
+
+$defaultGpuAccelOk = (
+    $wddmPciDeviceOk -and
+    ($wddmDriverVersionMajor -ge 2) -and
+    $gpuAccelApiD3d11 -and
+    $gpuAccelApiOpengl -and
+    $gpuAccelApiD3d12 -and
+    $gpuAccelApiVulkan -and
+    (-not $wddmAllowlistRestrictingDefaults) -and
+    (-not $gpuAccelSoftwareFallback) -and
+    ($tdr4101Count -eq 0) -and
+    ($minidumpCount -eq 0)
+)
 
 # 8. DXVK DLL presence
 $dxvkPresent = $false
@@ -361,30 +456,40 @@ $payload = [ordered]@{
     os_version     = $osVersion
     generated_utc  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
     checks         = [ordered]@{
-        viosock_pnp_err             = $viosockPnpErr
-        viosock_driver_ver          = $viosockDriverVer
-        wsp_service_state           = $wspInfo.state
-        wsp_start_type              = $wspInfo.startType
-        infiniservice_state         = $infiniInfo.state
-        infiniservice_depends_on_wsp = $infiniserviceDependsOnWsp
-        helios_agent_state          = $heliosAgentInfo.state
-        helios_agent_pipe_ok        = $heliosPipeOk
-        helios_shm_driver           = $heliosShmDriver
-        helios_kmd_driver           = $heliosKmdDriver
-        wddm_version                = $wddmVersion
-        umd11_loaded                = $umd11Loaded
-        umd12_loaded                = $umd12Loaded
-        ogl_loaded                  = $oglLoaded
-        tdr_4101_count              = $tdr4101Count
-        minidump_count              = $minidumpCount
-        dxdiag_d3d_accel            = $dxdiagD3dAccel
-        helios_vga_driver           = $heliosVgaDriver
-        helios_vga_hz               = $heliosVgaHz
-        khronos_reg_ok              = $khronosRegOk
-        dxvk_present                = $dxvkPresent
-        hvci_enabled                = $hvciEnabled
-        secure_boot_enabled         = $secureBootEnabled
-        testsigning_enabled         = $testsigningEnabled
+        viosock_pnp_err                   = $viosockPnpErr
+        viosock_driver_ver                = $viosockDriverVer
+        wsp_service_state                 = $wspInfo.state
+        wsp_start_type                    = $wspInfo.startType
+        infiniservice_state               = $infiniInfo.state
+        infiniservice_depends_on_wsp      = $infiniserviceDependsOnWsp
+        helios_agent_state                = $heliosAgentInfo.state
+        helios_agent_pipe_ok              = $heliosPipeOk
+        helios_shm_driver                 = $heliosShmDriver
+        helios_kmd_driver                 = $heliosKmdDriver
+        wddm_version                      = $wddmVersion
+        wddm_pci_device_ok                = $wddmPciDeviceOk
+        wddm_driver_version_major         = $wddmDriverVersionMajor
+        wddm_allowlist_restricting_defaults = $wddmAllowlistRestrictingDefaults
+        default_gpu_accel_ok              = $defaultGpuAccelOk
+        gpu_accel_mode                    = $gpuAccelMode
+        gpu_accel_api_d3d11               = $gpuAccelApiD3d11
+        gpu_accel_api_opengl              = $gpuAccelApiOpengl
+        gpu_accel_api_d3d12               = $gpuAccelApiD3d12
+        gpu_accel_api_vulkan              = $gpuAccelApiVulkan
+        gpu_accel_software_fallback       = $gpuAccelSoftwareFallback
+        umd11_loaded                      = $umd11Loaded
+        umd12_loaded                      = $umd12Loaded
+        ogl_loaded                        = $oglLoaded
+        tdr_4101_count                    = $tdr4101Count
+        minidump_count                    = $minidumpCount
+        dxdiag_d3d_accel                  = $dxdiagD3dAccel
+        helios_vga_driver                 = $heliosVgaDriver
+        helios_vga_hz                     = $heliosVgaHz
+        khronos_reg_ok                    = $khronosRegOk
+        dxvk_present                      = $dxvkPresent
+        hvci_enabled                      = $hvciEnabled
+        secure_boot_enabled               = $secureBootEnabled
+        testsigning_enabled               = $testsigningEnabled
     }
 }
 
@@ -401,6 +506,7 @@ if ($Stdout -or $OutputPath -eq "-" -or $env:INFINIBAY_DIAG_STDOUT -eq "1") {
 
 Write-Host "[infinibay-guest-diag] Wrote Zero-PII offline diagnostic report to: $OutputPath"
 Write-Host "  viosock_pnp_err=$($payload.checks.viosock_pnp_err) | wsp=$($payload.checks.wsp_service_state) | infiniservice=$($payload.checks.infiniservice_state) (depends_on_wsp=$($payload.checks.infiniservice_depends_on_wsp))"
+Write-Host "  default_gpu_accel_ok=$($payload.checks.default_gpu_accel_ok) (mode=$($payload.checks.gpu_accel_mode), pci_ok=$($payload.checks.wddm_pci_device_ok), wddm_maj=$($payload.checks.wddm_driver_version_major), d3d11=$($payload.checks.gpu_accel_api_d3d11), gl=$($payload.checks.gpu_accel_api_opengl), d3d12=$($payload.checks.gpu_accel_api_d3d12), vk=$($payload.checks.gpu_accel_api_vulkan), allowlist_restrict=$($payload.checks.wddm_allowlist_restricting_defaults), sw_fallback=$($payload.checks.gpu_accel_software_fallback))"
 Write-Host "  helios_agent=$($payload.checks.helios_agent_state) (pipe=$($payload.checks.helios_agent_pipe_ok)) | shm=$($payload.checks.helios_shm_driver) | kmd=$($payload.checks.helios_kmd_driver) (wddm=$($payload.checks.wddm_version), d3d=$($payload.checks.dxdiag_d3d_accel)) | vga=$($payload.checks.helios_vga_driver)@${heliosVgaHz}Hz"
 Write-Host "  umd11=$($payload.checks.umd11_loaded) | umd12=$($payload.checks.umd12_loaded) | ogl=$($payload.checks.ogl_loaded) | tdr4101=$($payload.checks.tdr_4101_count) | minidumps=$($payload.checks.minidump_count)"
 Write-Host "  khronos_reg_ok=$($payload.checks.khronos_reg_ok) | dxvk=$($payload.checks.dxvk_present) | hvci=$($payload.checks.hvci_enabled) | secure_boot=$($payload.checks.secure_boot_enabled)"

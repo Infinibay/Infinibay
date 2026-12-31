@@ -2,8 +2,9 @@
 # Infinibay Tier 3 Offline Guest Diagnostic Collector (Linux — Read-Only, Zero-PII).
 #
 # Collects read-only Infiniservice, HeliosGuestAgent, helios_shm, Vulkan ICD,
-# Wayland/X11, and PipeWire state inside a Linux guest when HyperBus is down,
-# applies guest-side PII scrubbing, and writes `infinibay-guest-diag.json`.
+# default zero-override Mesa Zink/EGL/browser policy GPU acceleration,
+# Wayland/X11, and PipeWire state inside a Linux guest, applies guest-side PII
+# scrubbing, and writes `infinibay-guest-diag.json`.
 #
 # Zero root mutations. No screenshots, window titles, user files, or process dumps.
 
@@ -86,6 +87,11 @@ systemd_state() {
   esac
 }
 
+is_software_renderer_name() {
+  local lower="${1,,}"
+  [[ "$lower" == *"llvmpipe"* || "$lower" == *"lavapipe"* || "$lower" == *"softpipe"* || "$lower" == *"swrast"* ]]
+}
+
 # 1. OS version (kernel + distro ID)
 KERNEL_REL="$(uname -r 2>/dev/null || printf 'unknown')"
 DISTRO_ID="linux"
@@ -160,15 +166,65 @@ if [[ "$VULKAN_ICD_JSON_PRESENT" == "true" && "$HELIOS_VK_ICD_SO_PRESENT" == "tr
   KHRONOS_REG_OK="true"
 fi
 
-# 5. vulkaninfo --summary driver/renderer & OpenGL/Zink renderer (read-only, Zero-PII)
+# 5. Default-session system GPU environment & Combo B hygiene (zero ad-hoc overrides)
+#    Verify /etc/environment.d/60-helios-gpu.conf and /etc/environment do NOT force
+#    MESA_LOADER_DRIVER_OVERRIDE=zink (which breaks Mesa 26.2 DRM EGL pdev selection).
+LINUX_MESA_OVERRIDE_ABSENT="true"
+if [[ "${MESA_LOADER_DRIVER_OVERRIDE:-}" == "zink" ]]; then
+  LINUX_MESA_OVERRIDE_ABSENT="false"
+fi
+for env_file in /etc/environment.d/60-helios-gpu.conf /etc/environment /etc/profile.d/helios-gpu.sh /etc/X11/Xsession.d/60helios-gpu; do
+  if [[ -r "$env_file" ]] && grep -qE '^[[:space:]]*(export[[:space:]]+)?MESA_LOADER_DRIVER_OVERRIDE[[:space:]]*=[[:space:]]*["'\'']?zink["'\'']?' "$env_file" 2>/dev/null; then
+    LINUX_MESA_OVERRIDE_ABSENT="false"
+  fi
+done
+
+# Build a read-only probe environment ONLY from installed system session defaults
+# (/etc/environment.d/60-helios-gpu.conf + /etc/environment) when invoked from a bare
+# non-login service shell, with ZERO ad-hoc hardcoded overrides.
+SYS_ENV_ARGS=()
+for sys_env_file in /etc/environment /etc/environment.d/60-helios-gpu.conf; do
+  if [[ -r "$sys_env_file" ]]; then
+    while IFS= read -r raw_line; do
+      line="${raw_line%%#*}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      if [[ "$line" =~ ^(GALLIUM_DRIVER|LIBGL_KOPPER_DRI2|MESA_LOADER_DRIVER_OVERRIDE|VK_ICD_FILENAMES|VK_DRIVER_FILES|MESA_VK_DEVICE_SELECT|DRI_PRIME)=([^[:space:]]+)$ ]]; then
+        k="${BASH_REMATCH[1]}"
+        v="${BASH_REMATCH[2]}"
+        v="${v#\"}"
+        v="${v%\"}"
+        v="${v#\'}"
+        v="${v%\'}"
+        if [[ -z "${!k+x}" ]]; then
+          SYS_ENV_ARGS+=("${k}=${v}")
+        fi
+      fi
+    done < "$sys_env_file"
+  fi
+done
+
+run_with_system_env() {
+  if [[ ${#SYS_ENV_ARGS[@]} -gt 0 ]]; then
+    env "${SYS_ENV_ARGS[@]}" "$@"
+  else
+    "$@"
+  fi
+}
+
+# 6. vulkaninfo --summary, glxinfo -B & eglinfo -B under default session env (Zero-PII)
 VULKAN_DRIVER_NAME="unavailable"
 LINUX_VK_RENDERER="unavailable"
 VULKANINFO_AVAILABLE="false"
+VK_DISCRETE_GPU="false"
 if command -v vulkaninfo >/dev/null 2>&1; then
   VULKANINFO_AVAILABLE="true"
-  VK_OUT="$(timeout 4 vulkaninfo --summary 2>/dev/null || true)"
+  VK_OUT="$(run_with_system_env timeout 4 vulkaninfo --summary 2>/dev/null || true)"
   DEV_LINE="$(printf '%s\n' "$VK_OUT" | awk -F= '/deviceName/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if ($2!="") {print $2; exit}}' || true)"
   DRV_LINE="$(printf '%s\n' "$VK_OUT" | awk -F= '/driverName/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if ($2!="") {print $2; exit}}' || true)"
+  if printf '%s\n' "$VK_OUT" | grep -q 'PHYSICAL_DEVICE_TYPE_DISCRETE_GPU'; then
+    VK_DISCRETE_GPU="true"
+  fi
   if [[ -n "$DEV_LINE" ]]; then
     LINUX_VK_RENDERER="$DEV_LINE"
     VULKAN_DRIVER_NAME="$DEV_LINE"
@@ -179,28 +235,58 @@ if command -v vulkaninfo >/dev/null 2>&1; then
 fi
 
 LINUX_GL_RENDERER="unavailable"
+GLX_ACCEL_YES="false"
+GL_VERSION_STR=""
 if command -v glxinfo >/dev/null 2>&1; then
-  GLX_LINE="$(timeout 4 glxinfo -B 2>/dev/null | awk '/OpenGL renderer string:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
+  GLX_OUT="$(run_with_system_env timeout 4 glxinfo -B 2>/dev/null || true)"
+  GLX_LINE="$(printf '%s\n' "$GLX_OUT" | awk '/OpenGL renderer string:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
   if [[ -n "$GLX_LINE" ]]; then
     LINUX_GL_RENDERER="$GLX_LINE"
   fi
+  if printf '%s\n' "$GLX_OUT" | grep -qiE 'Accelerated:[[:space:]]*yes'; then
+    GLX_ACCEL_YES="true"
+  fi
+  GL_VERSION_STR="$(printf '%s\n' "$GLX_OUT" | awk '/OpenGL (core profile )?version string:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
 fi
-if [[ "$LINUX_GL_RENDERER" == "unavailable" ]] && command -v eglinfo >/dev/null 2>&1; then
-  EGL_LINE="$(timeout 4 eglinfo -B 2>/dev/null | awk '/OpenGL (core profile |ES profile )?renderer( string)?:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
+
+GPU_ACCEL_EGL_OK="false"
+EGL_RENDERER="unavailable"
+if command -v eglinfo >/dev/null 2>&1; then
+  EGL_OUT="$(run_with_system_env timeout 4 eglinfo -B 2>/dev/null || true)"
+  EGL_LINE="$(printf '%s\n' "$EGL_OUT" | awk '/OpenGL (core profile |ES profile )?renderer( string)?:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
   if [[ -n "$EGL_LINE" ]]; then
-    LINUX_GL_RENDERER="$EGL_LINE"
+    EGL_RENDERER="$EGL_LINE"
+    if [[ "$LINUX_GL_RENDERER" == "unavailable" ]]; then
+      LINUX_GL_RENDERER="$EGL_LINE"
+    fi
+    if [[ -z "$GL_VERSION_STR" ]]; then
+      GL_VERSION_STR="$(printf '%s\n' "$EGL_OUT" | awk '/OpenGL (core profile )?version( string)?:/{sub(/^[^:]*:[[:space:]]*/,""); if ($0!="") {print; exit}}' || true)"
+    fi
+    if [[ "${EGL_RENDERER,,}" == *"zink"* ]] && ! is_software_renderer_name "$EGL_RENDERER"; then
+      GPU_ACCEL_EGL_OK="true"
+    fi
+  fi
+fi
+
+# Parse OpenGL major.minor >= 4.5
+GL_VERSION_GE_45="false"
+if [[ "$GL_VERSION_STR" =~ ([0-9]+)\.([0-9]+) ]]; then
+  GL_MAJ="${BASH_REMATCH[1]}"
+  GL_MIN="${BASH_REMATCH[2]}"
+  if (( GL_MAJ > 4 || (GL_MAJ == 4 && GL_MIN >= 5) )); then
+    GL_VERSION_GE_45="true"
   fi
 fi
 
 LINUX_ZINK_ACTIVE="false"
-if [[ "${LINUX_GL_RENDERER,,}" == *"zink"* ]]; then
+if [[ "${LINUX_GL_RENDERER,,}" == *"zink"* ]] && ! is_software_renderer_name "$LINUX_GL_RENDERER"; then
   LINUX_ZINK_ACTIVE="true"
 fi
 
 LINUX_HELIOS_ICD_OK="false"
 if [[ "$KHRONOS_REG_OK" == "true" ]]; then
   if [[ "$VULKANINFO_AVAILABLE" == "true" ]]; then
-    if [[ "$LINUX_VK_RENDERER" != "unavailable" && "${LINUX_VK_RENDERER,,}" != *"llvmpipe"* && "${LINUX_VK_RENDERER,,}" != *"lavapipe"* ]]; then
+    if [[ "$LINUX_VK_RENDERER" != "unavailable" ]] && ! is_software_renderer_name "$LINUX_VK_RENDERER"; then
       LINUX_HELIOS_ICD_OK="true"
     fi
   elif [[ "$HELIOS_BROKER_SOCK_PRESENT" == "true" ]]; then
@@ -208,7 +294,66 @@ if [[ "$KHRONOS_REG_OK" == "true" ]]; then
   fi
 fi
 
-# 6. Wayland / X11 display server detection
+GPU_ACCEL_API_VULKAN="false"
+if [[ "$LINUX_HELIOS_ICD_OK" == "true" ]]; then
+  if [[ "$VULKANINFO_AVAILABLE" == "true" ]]; then
+    if [[ "$VK_DISCRETE_GPU" == "true" ]] && ! is_software_renderer_name "$LINUX_VK_RENDERER"; then
+      GPU_ACCEL_API_VULKAN="true"
+    fi
+  else
+    GPU_ACCEL_API_VULKAN="true"
+  fi
+fi
+
+GPU_ACCEL_API_OPENGL="false"
+if [[ "$LINUX_ZINK_ACTIVE" == "true" && "$GL_VERSION_GE_45" == "true" ]]; then
+  if [[ "$GLX_ACCEL_YES" == "true" || "$GPU_ACCEL_EGL_OK" == "true" ]]; then
+    GPU_ACCEL_API_OPENGL="true"
+  fi
+fi
+
+# Browser GPU acceleration policies installed by install-helios-guest.sh
+GPU_ACCEL_BROWSER_POLICY_OK="false"
+FIREFOX_POLICY_OK="false"
+CHROMIUM_POLICY_OK="false"
+for ff_pol in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/policies.json /usr/lib64/firefox/distribution/policies.json; do
+  if [[ -r "$ff_pol" ]] && grep -qE 'layers\.acceleration\.force-enabled|gfx\.webrender\.all' "$ff_pol" 2>/dev/null; then
+    FIREFOX_POLICY_OK="true"
+    break
+  fi
+done
+for cr_pol in \
+  /etc/chromium/policies/managed/helios-gpu.json \
+  /etc/chromium-browser/policies/managed/helios-gpu.json \
+  /etc/opt/chrome/policies/managed/helios-gpu.json \
+  /etc/brave/policies/managed/helios-gpu.json; do
+  if [[ -r "$cr_pol" ]] && grep -qE 'HardwareAccelerationModeEnabled' "$cr_pol" 2>/dev/null; then
+    CHROMIUM_POLICY_OK="true"
+    break
+  fi
+done
+if [[ "$FIREFOX_POLICY_OK" == "true" && "$CHROMIUM_POLICY_OK" == "true" ]]; then
+  GPU_ACCEL_BROWSER_POLICY_OK="true"
+fi
+
+GPU_ACCEL_SOFTWARE_FALLBACK="false"
+if is_software_renderer_name "$LINUX_VK_RENDERER" || is_software_renderer_name "$LINUX_GL_RENDERER" || is_software_renderer_name "$EGL_RENDERER"; then
+  GPU_ACCEL_SOFTWARE_FALLBACK="true"
+fi
+
+GPU_ACCEL_MODE="unavailable"
+if [[ "$GPU_ACCEL_SOFTWARE_FALLBACK" == "true" ]]; then
+  GPU_ACCEL_MODE="software"
+elif [[ "$GPU_ACCEL_API_VULKAN" == "true" && "$GPU_ACCEL_API_OPENGL" == "true" ]]; then
+  GPU_ACCEL_MODE="helios-zink"
+fi
+
+DEFAULT_GPU_ACCEL_OK="false"
+if [[ "$GPU_ACCEL_API_VULKAN" == "true" && "$GPU_ACCEL_API_OPENGL" == "true" && "$GPU_ACCEL_EGL_OK" == "true" && "$GPU_ACCEL_BROWSER_POLICY_OK" == "true" && "$LINUX_MESA_OVERRIDE_ABSENT" == "true" && "$GPU_ACCEL_SOFTWARE_FALLBACK" == "false" ]]; then
+  DEFAULT_GPU_ACCEL_OK="true"
+fi
+
+# 7. Wayland / X11 display server detection
 DISPLAY_SERVER="headless"
 if [[ -n "${XDG_SESSION_TYPE:-}" ]]; then
   DISPLAY_SERVER="${XDG_SESSION_TYPE,,}"
@@ -223,7 +368,7 @@ elif command -v loginctl >/dev/null 2>&1; then
   fi
 fi
 
-# 7. PipeWire sink state
+# 8. PipeWire sink state
 PIPEWIRE_SINK_STATE="unavailable"
 if command -v pactl >/dev/null 2>&1; then
   if pactl info >/dev/null 2>&1; then
@@ -268,6 +413,14 @@ JSON_PAYLOAD="$(cat <<EOF
     "linux_gl_renderer": "$(json_escape "$LINUX_GL_RENDERER")",
     "linux_zink_active": $LINUX_ZINK_ACTIVE,
     "linux_helios_icd_ok": $LINUX_HELIOS_ICD_OK,
+    "linux_mesa_override_absent": $LINUX_MESA_OVERRIDE_ABSENT,
+    "default_gpu_accel_ok": $DEFAULT_GPU_ACCEL_OK,
+    "gpu_accel_mode": "$(json_escape "$GPU_ACCEL_MODE")",
+    "gpu_accel_api_vulkan": $GPU_ACCEL_API_VULKAN,
+    "gpu_accel_api_opengl": $GPU_ACCEL_API_OPENGL,
+    "gpu_accel_egl_ok": $GPU_ACCEL_EGL_OK,
+    "gpu_accel_browser_policy_ok": $GPU_ACCEL_BROWSER_POLICY_OK,
+    "gpu_accel_software_fallback": $GPU_ACCEL_SOFTWARE_FALLBACK,
     "display_server": "$(json_escape "$DISPLAY_SERVER")",
     "pipewire_sink_state": "$(json_escape "$PIPEWIRE_SINK_STATE")",
     "hvci_enabled": false
@@ -286,5 +439,7 @@ printf '%s\n' "$JSON_PAYLOAD" > "$OUTPUT_PATH"
 printf '[infinibay-guest-diag] Wrote Zero-PII offline diagnostic report to: %s\n' "$OUTPUT_PATH"
 printf '  infiniservice=%s | helios-guest-agent=%s | helios_shm=%s (dev=%s, broker=%s)\n' \
   "$INFINISERVICE_STATE" "$HELIOS_AGENT_STATE" "$HELIOS_SHM_LOADED" "$HELIOS_SHM_DEV_PRESENT" "$HELIOS_BROKER_SOCK_PRESENT"
+printf '  default_gpu_accel_ok=%s (mode=%s, vk=%s, gl=%s, egl=%s, browser_policy=%s, sw_fallback=%s, mesa_override_absent=%s)\n' \
+  "$DEFAULT_GPU_ACCEL_OK" "$GPU_ACCEL_MODE" "$GPU_ACCEL_API_VULKAN" "$GPU_ACCEL_API_OPENGL" "$GPU_ACCEL_EGL_OK" "$GPU_ACCEL_BROWSER_POLICY_OK" "$GPU_ACCEL_SOFTWARE_FALLBACK" "$LINUX_MESA_OVERRIDE_ABSENT"
 printf '  khronos_reg_ok=%s (json=%s, so=%s, vk=%s, gl=%s, zink=%s, icd_ok=%s) | display=%s | pipewire=%s\n' \
   "$KHRONOS_REG_OK" "$VULKAN_ICD_JSON_PRESENT" "$HELIOS_VK_ICD_SO_PRESENT" "$LINUX_VK_RENDERER" "$LINUX_GL_RENDERER" "$LINUX_ZINK_ACTIVE" "$LINUX_HELIOS_ICD_OK" "$DISPLAY_SERVER" "$PIPEWIRE_SINK_STATE"
