@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://www.infinibay.net"><img src="https://img.shields.io/badge/Website-infinibay.net-0284c7?style=flat-square" alt="Website" /></a>
-  <a href="https://github.com/Infinibay/Infinibay/releases/tag/v0.1.8"><img src="https://img.shields.io/badge/Release-v0.1.8-10b981?style=flat-square" alt="Release v0.1.8" /></a>
+  <a href="https://github.com/Infinibay/Infinibay/releases/tag/v0.2.1"><img src="https://img.shields.io/badge/Release-v0.2.1-10b981?style=flat-square" alt="Release v0.2.1" /></a>
   <a href="https://www.infinibay.net/docs/user-guide"><img src="https://img.shields.io/badge/Docs-10--Chapter%20User%20Guide-6366f1?style=flat-square" alt="User Guide" /></a>
   <a href="https://github.com/Infinibay/Infinibay/discussions"><img src="https://img.shields.io/badge/Community-Discussions-f59e0b?style=flat-square" alt="Discussions" /></a>
   <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-334155?style=flat-square" alt="License AGPL-3.0" />
@@ -34,15 +34,15 @@
 Running Windows and Linux virtual desktops with real GPU acceleration shouldn't force teams to pay **$537/seat/month** for cloud GPU desktops or get locked into VMware/Broadcom & Citrix per-seat renewals.
 
 - **Hyperion KVM VMM + Unattended OS Provisioning** — Create **Windows 11 Pro** (UEFI + `swtpm` TPM 2.0 + VirtIO), **Ubuntu 24.04 LTS**, and **Fedora Workstation** desktops through a 5-step wizard with live host capacity impact.
-- **Helios Shared Virtual GPU (Multi-Vendor)** — Share physical **NVIDIA, AMD, or Intel** GPUs concurrently across multiple VMs for native **Vulkan & CUDA** workloads (Blender, Godot, CAD, AI) with zero per-seat vGPU licensing fees.
-- **InfiniGPU Native 60 FPS Client (Rust)** — Hardware-accelerated desktop viewer for **Windows, macOS (Universal), and Linux** supporting 1-click `infinibay://connect` links, persistent display resolution, bidirectional audio/mic, USB 3.0 redirection (`usbredir`), clipboard sync, drag-and-drop uploads, and 9p shared folders.
+- **Helios Shared Virtual GPU (100% Pure Demantoid, Multi-Vendor)** — Share physical **NVIDIA, AMD, or Intel** GPUs concurrently across multiple VMs with out-of-the-box hardware acceleration on **Windows 11 (native Pure-Demantoid WDDM 2.0 KMD + D3D11/D3D12/OpenGL 4.6/Vulkan 1.3 UMDs)** and **Linux (Vulkan 1.3 + Mesa Zink OpenGL 4.6)** — zero per-seat vGPU licensing fees.
+- **InfiniGPU Native 60 FPS Client (Pure Demantoid)** — Hardware-accelerated desktop viewer for **Windows, macOS (Universal), and Linux** supporting 1-click `infinibay://connect` links, persistent display resolution, real-time bitrate/FPS HUD, bidirectional audio/mic, USB 3.0 redirection (`usbredir`), clipboard sync, drag-and-drop uploads, 9p shared folders, and Zero-PII 6-layer self-diagnostics (`L5-GPU-01`).
 - **Harbor Studio Admin + 1-Click `/workspace`** — Separate operator console and dead-simple employee portal, declarative **Blueprints** (visual form + `</> YAML`), **Golden Images**, **Desktop Pools**, and **Smart Auto-Sleep** with wake-on-connect.
 - **Zero-Trust Departments & Security** — Per-department isolated subnets, `nftables` firewalling, website/domain & IP blocking, WireGuard VPN, RBAC + **LDAP / Active Directory** sync, snapshots/backups, and hash-verified audit logs (`/events`).
 - **Self-Hosted & Multi-Node HA** — Single-command Docker Compose deployment (`./infinibay-init.sh --prod --gpu`), automatic HTTPS via Caddy, white-label **Theme Studio**, and multi-node high availability.
 
 ---
 
-## Download Infinibay Client (`v0.1.7`)
+## Download Infinibay Client (`v0.2.1`)
 
 Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` links from `/workspace`:
 
@@ -51,7 +51,7 @@ Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` lin
 | **Windows (x64)** | Inno Setup Installer (registers `infinibay://`) | [Infinibay-Client-win-x64.exe](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64.exe) · [Portable .zip](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-win-x64-portable.zip) |
 | **macOS (Apple Silicon + Intel)** | Universal `.dmg` (`arm64` + `x86_64`) | [Infinibay-Client-macos-universal.dmg](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-macos-universal.dmg) |
 | **Linux (x86_64)** | Portable `.AppImage` & Debian/Ubuntu `.deb` | [Infinibay-Client-linux-x86_64.AppImage](https://www.infinibay.net/downloads/client/latest/Infinibay-Client-linux-x86_64.AppImage) · [Ubuntu/Debian .deb](https://www.infinibay.net/downloads/client/latest/infinibay-client-linux-amd64.deb) |
-| **Verification** | SHA-256 Checksums | [SHA256SUMS.txt](https://www.infinibay.net/downloads/client/latest/SHA256SUMS.txt) · [GitHub Releases](https://github.com/Infinibay/Infinibay/releases/tag/v0.1.8) |
+| **Verification** | SHA-256 Checksums | [SHA256SUMS.txt](https://www.infinibay.net/downloads/client/latest/SHA256SUMS.txt) · [GitHub Releases](https://github.com/Infinibay/Infinibay/releases/tag/v0.2.1) |
 
 ---
 
@@ -64,11 +64,11 @@ Connect to any Infinibay desktop at 60 FPS via 1-click `infinibay://connect` lin
 Zero Rust or Demantoid compilers required on the host — includes prebuilt Hyperion VMM, guest agent binaries, and Helios GPU bundles:
 
 ```bash
-curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.8/infinibay-v0.1.8-linux-x86_64.tar.gz
-curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.1.8/infinibay-v0.1.8-linux-x86_64.tar.gz.sha256
-sha256sum -c infinibay-v0.1.8-linux-x86_64.tar.gz.sha256
-tar -xzf infinibay-v0.1.8-linux-x86_64.tar.gz
-cd infinibay-v0.1.8
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.2.1/infinibay-v0.2.1-linux-x86_64.tar.gz
+curl -LO https://github.com/Infinibay/Infinibay/releases/download/v0.2.1/infinibay-v0.2.1-linux-x86_64.tar.gz.sha256
+sha256sum -c infinibay-v0.2.1-linux-x86_64.tar.gz.sha256
+tar -xzf infinibay-v0.2.1-linux-x86_64.tar.gz
+cd infinibay-v0.2.1
 ./infinibay-init.sh --prod --gpu
 ```
 
@@ -77,7 +77,7 @@ cd infinibay-v0.1.8
 ```bash
 git clone https://github.com/Infinibay/Infinibay.git
 cd Infinibay
-git checkout v0.1.8
+git checkout v0.2.1
 ./scripts/release.sh fetch
 ./scripts/release.sh check
 ./infinibay-init.sh --prod --gpu
@@ -142,20 +142,20 @@ Using **Antigravity**, **Claude Code**, **Cursor**, or **Gemini CLI**? Paste [`d
 
 ---
 
-## Architecture & Component Repositories (`v0.1.8`)
+## Architecture & Component Repositories (`v0.2.1`)
 
 Infinibay coordinates 7 open component repositories through [`release-manifest.json`](./release-manifest.json) and [`scripts/release.sh`](./scripts/release.sh):
 
-| Repository | Role | `v0.1.8` Tag |
+| Repository | Role | `v0.2.1` Tag |
 | :--- | :--- | :--- |
-| [`Infinibay/Infinibay`](https://github.com/Infinibay/Infinibay) | Unified deployment (`infinibay-init.sh`), Docker Compose, HA & release manifest | `v0.1.8` |
-| [`Infinibay/hyperion`](https://github.com/Infinibay/hyperion) | Pure-Demantoid KVM Virtual Machine Monitor (VMM) | `v0.1.2` |
-| [`Infinibay/helios`](https://github.com/Infinibay/helios) | Multi-vendor shared Virtual GPU (Vulkan & CUDA over shared memory) | `v0.1.3` |
-| [`Infinibay/infinigpu`](https://github.com/Infinibay/infinigpu) | 60 FPS GPU streamer (`infinigpu-host`) & native Rust client (`infinigpu-client`) | `v0.1.7` |
-| [`Infinibay/frontend`](https://github.com/Infinibay/frontend) | Harbor Studio operator UI & `/workspace` employee portal (Next.js) | `v0.18.8` |
-| [`Infinibay/backend`](https://github.com/Infinibay/backend) | GraphQL API, Prisma/PostgreSQL 17, unattended OS wizards & audit log | `v0.27.6` |
-| [`Infinibay/core`](https://github.com/Infinibay/core) | Virtualization & networking orchestration engine (`@infinibay/core`) | `v0.7.8` |
-| [`Infinibay/agent`](https://github.com/Infinibay/agent) | Lightweight Rust guest agent (`infiniservice`) over HyperBus | `v0.4.5` |
+| [`Infinibay/Infinibay`](https://github.com/Infinibay/Infinibay) | Unified deployment (`infinibay-init.sh`), Docker Compose, HA & release manifest | `v0.2.1` |
+| [`Infinibay/hyperion`](https://github.com/Infinibay/hyperion) | Pure-Demantoid KVM Virtual Machine Monitor (VMM) with PCI `4859:0201` + GOP ROM + xHCI | `v0.2.1` |
+| [`Infinibay/helios`](https://github.com/Infinibay/helios) | Pure-Demantoid shared vGPU (Windows WDDM 2.0 KMD/UMDs + Linux Vulkan 1.3/Zink + CUDA) | `v0.2.1` |
+| [`Infinibay/infinigpu`](https://github.com/Infinibay/infinigpu) | Pure-Demantoid 60 FPS GPU streamer (`infinigpu-host`) & native client (`infinigpu-client`) | `v0.2.1` |
+| [`Infinibay/frontend`](https://github.com/Infinibay/frontend) | Harbor Studio operator UI & `/workspace` employee portal (Next.js) | `v0.19.1` |
+| [`Infinibay/backend`](https://github.com/Infinibay/backend) | GraphQL API, Prisma/PostgreSQL 17, unattended OS wizards & Zero-PII diagnostics | `v0.28.1` |
+| [`Infinibay/core`](https://github.com/Infinibay/core) | Virtualization & networking orchestration engine (`@infinibay/core`) | `v0.8.1` |
+| [`Infinibay/agent`](https://github.com/Infinibay/agent) | Lightweight Rust guest agent (`infiniservice`) over HyperBus | `v0.4.6` |
 
 ---
 
