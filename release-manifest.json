@@ -55,7 +55,7 @@
       "manifest_file": "dm/helios-host/demantoid.toml",
       "compat": ">=0.2.0 <0.3.0",
       "tag": "v0.2.1",
-      "commit": "593d0cf"
+      "commit": "c9c5617"
     },
     "infinigpu": {
       "repo": "https://github.com/Infinibay/infinigpu.git",
@@ -64,7 +64,7 @@
       "manifest_file": "Cargo.toml",
       "compat": ">=0.2.0 <0.3.0",
       "tag": "v0.2.1",
-      "commit": "eebb273"
+      "commit": "77dd5d2"
     },
     "hyperion": {
       "repo": "https://github.com/Infinibay/hyperion.git",
@@ -73,7 +73,7 @@
       "manifest_file": "demantoid.toml",
       "compat": ">=0.2.0 <0.3.0",
       "tag": "v0.2.1",
-      "commit": "1d8db20"
+      "commit": "ab29d5b"
     }
   }
 }
