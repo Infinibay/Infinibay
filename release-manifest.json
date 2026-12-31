@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.2.1",
+  "release": "0.2.2",
   "channel": "beta",
-  "released_at": "2026-12-31T06:09:21Z",
+  "released_at": "2026-12-31T23:22:14Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
@@ -17,8 +17,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.28.0 <0.29.0",
-      "tag": "v0.28.1",
-      "commit": "85f180d"
+      "tag": "v0.28.2",
+      "commit": "72edf68"
     },
     "core": {
       "repo": "https://github.com/Infinibay/core.git",
@@ -26,8 +26,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.8.0 <0.9.0",
-      "tag": "v0.8.1",
-      "commit": "9d317bc"
+      "tag": "v0.8.2",
+      "commit": "e78cc73"
     },
     "frontend": {
       "repo": "https://github.com/Infinibay/frontend.git",
@@ -36,8 +36,8 @@
       "manifest_file": "package.json",
       "submodules": true,
       "compat": ">=0.19.0 <0.20.0",
-      "tag": "v0.19.1",
-      "commit": "3ffee23"
+      "tag": "v0.19.2",
+      "commit": "23f97ee"
     },
     "agent": {
       "repo": "https://github.com/Infinibay/agent.git",
@@ -54,8 +54,8 @@
       "manifest_type": "demantoid-workspace",
       "manifest_file": "dm/helios-host/demantoid.toml",
       "compat": ">=0.2.0 <0.3.0",
-      "tag": "v0.2.1",
-      "commit": "c9c5617"
+      "tag": "v0.2.2",
+      "commit": "a686e54"
     },
     "infinigpu": {
       "repo": "https://github.com/Infinibay/infinigpu.git",
@@ -63,8 +63,8 @@
       "manifest_type": "cargo-workspace",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.2.0 <0.3.0",
-      "tag": "v0.2.1",
-      "commit": "77dd5d2"
+      "tag": "v0.2.2",
+      "commit": "fca77ec"
     },
     "hyperion": {
       "repo": "https://github.com/Infinibay/hyperion.git",
@@ -72,8 +72,8 @@
       "manifest_type": "demantoid",
       "manifest_file": "demantoid.toml",
       "compat": ">=0.2.0 <0.3.0",
-      "tag": "v0.2.1",
-      "commit": "ab29d5b"
+      "tag": "v0.2.2",
+      "commit": "c6d4564"
     }
   }
 }
