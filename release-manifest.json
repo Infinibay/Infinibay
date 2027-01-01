@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "0.2.2",
+  "release": "0.2.3",
   "channel": "beta",
-  "released_at": "2026-12-31T23:22:14Z",
+  "released_at": "2027-01-01T01:19:41Z",
   "min_client_version": "0.1.0",
   "protocols": {
     "graphql": "1",
