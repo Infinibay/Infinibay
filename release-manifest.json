@@ -17,8 +17,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.28.0 <0.29.0",
-      "tag": "v0.28.2",
-      "commit": "72edf68"
+      "tag": "v0.28.3",
+      "commit": "e7fb5da"
     },
     "core": {
       "repo": "https://github.com/Infinibay/core.git",
@@ -26,8 +26,8 @@
       "manifest_type": "npm",
       "manifest_file": "package.json",
       "compat": ">=0.8.0 <0.9.0",
-      "tag": "v0.8.2",
-      "commit": "e78cc73"
+      "tag": "v0.8.3",
+      "commit": "9006d17"
     },
     "frontend": {
       "repo": "https://github.com/Infinibay/frontend.git",
@@ -45,8 +45,8 @@
       "manifest_type": "cargo",
       "manifest_file": "Cargo.toml",
       "compat": ">=0.4.3 <0.5.0",
-      "tag": "v0.4.6",
-      "commit": "4cc6b07"
+      "tag": "v0.4.7",
+      "commit": "eacdce3"
     },
     "helios": {
       "repo": "https://github.com/Infinibay/helios.git",

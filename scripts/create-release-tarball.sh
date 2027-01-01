@@ -134,6 +134,25 @@ fi
 echo "  [+] helios/"
 copy_clean_dir "helios" --exclude='packaging/guest/windows-runtimes'
 if [[ -d "${ROOT_DIR}/helios/target/windows-guest-bundle" ]]; then
+  # Guard against shipping stale WDDM drivers when any KMD/UMD11 source is newer than staged drivers/helios_kmd/.
+  for pair in \
+    "helios/dm/helios-kmd/src:helios/target/windows-guest-bundle/drivers/helios_kmd/helios_kmd.sys" \
+    "helios/dm/helios-umd11/src:helios/target/windows-guest-bundle/drivers/helios_kmd/helios_umd11.dll" \
+    "helios/dm/helios-umd11/src:helios/target/windows-guest-bundle/drivers/helios_kmd/helios_umd11_32.dll"; do
+    src_dir="${ROOT_DIR}/${pair%%:*}"
+    dst_bin="${ROOT_DIR}/${pair##*:}"
+    if [[ -d "${src_dir}" ]]; then
+      if [[ ! -f "${dst_bin}" ]]; then
+        echo "ERROR: Missing staged WDDM driver ${pair##*:}. Run helios/packaging/guest/build-windows-bundle.sh --with-wddm first!" >&2
+        exit 1
+      fi
+      newer_src="$(find "${src_dir}" -type f -name '*.dm' -newer "${dst_bin}" -print -quit 2>/dev/null || true)"
+      if [[ -n "${newer_src}" ]]; then
+        echo "ERROR: Stale Windows guest driver ${pair##*:} (older than ${newer_src}). Run helios/packaging/guest/build-windows-bundle.sh --with-wddm first!" >&2
+        exit 1
+      fi
+    fi
+  done
   echo "  [+] helios/target/windows-guest-bundle/ (Linux & Windows guest GPU drivers)"
   mkdir -p "${STAGE_DIR}/helios/target/windows-guest-bundle"
   tar -C "${ROOT_DIR}/helios/target/windows-guest-bundle" \
@@ -149,6 +168,17 @@ if [[ -d "${ROOT_DIR}/helios/target/windows-guest-bundle" ]]; then
 fi
 
 # 5. Hyperion (source + prebuilt hyperion VMM binary, no images/ or .dm-cache/)
+if [[ -d "${ROOT_DIR}/hyperion/src" ]]; then
+  if [[ ! -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
+    echo "ERROR: Missing prebuilt hyperion/build/hyperion. Run ./scripts/build-from-source.sh --hyperion first!" >&2
+    exit 1
+  fi
+  newer_hyp="$(find "${ROOT_DIR}/hyperion/src" -type f -name '*.dm' -newer "${ROOT_DIR}/hyperion/build/hyperion" -print -quit 2>/dev/null || true)"
+  if [[ -n "${newer_hyp}" ]]; then
+    echo "ERROR: Stale hyperion/build/hyperion (older than ${newer_hyp}). Run ./scripts/build-from-source.sh --hyperion first!" >&2
+    exit 1
+  fi
+fi
 echo "  [+] hyperion/"
 copy_clean_dir "hyperion" --exclude='images' --exclude='.dm-cache' --exclude='build'
 if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
@@ -158,11 +188,39 @@ if [[ -x "${ROOT_DIR}/hyperion/build/hyperion" ]]; then
 fi
 
 # 6. Agent (source + install scripts + prebuilt Linux/Windows binaries)
+# Guard against shipping stale agent/prebuilt binaries or install scripts (prevents RC-06 / Winsock2 wedge regressions).
+for pair in \
+  "agent/src:agent/prebuilt/binaries/linux/infinibay-agent:*.rs" \
+  "agent/src:agent/prebuilt/binaries/linux/hyperbus-bridge:*.rs" \
+  "agent/src:agent/prebuilt/binaries/windows/infinibay-agent.exe:*.rs" \
+  "agent/install/install-windows.ps1:agent/prebuilt/install/install-windows.ps1:*" \
+  "agent/install/install-linux.sh:agent/prebuilt/install/install-linux.sh:*"; do
+  IFS=':' read -r src_rel dst_rel pat <<< "${pair}"
+  src_path="${ROOT_DIR}/${src_rel}"
+  dst_path="${ROOT_DIR}/${dst_rel}"
+  if [[ -e "${src_path}" ]]; then
+    if [[ ! -f "${dst_path}" ]]; then
+      echo "ERROR: Missing staged agent asset ${dst_rel}. Run ./scripts/build-from-source.sh --agent first!" >&2
+      exit 1
+    fi
+    if [[ -d "${src_path}" ]]; then
+      newer_agent="$(find "${src_path}" -type f -name "${pat}" -newer "${dst_path}" -print -quit 2>/dev/null || true)"
+      if [[ -n "${newer_agent}" ]]; then
+        echo "ERROR: Stale agent binary ${dst_rel} (older than ${newer_agent}). Run ./scripts/build-from-source.sh --agent first!" >&2
+        exit 1
+      fi
+    elif ! cmp -s "${src_path}" "${dst_path}"; then
+      echo "ERROR: Staged agent script ${dst_rel} differs from ${src_rel}. Run ./scripts/build-from-source.sh --agent first!" >&2
+      exit 1
+    fi
+  fi
+done
 echo "  [+] agent/"
 copy_clean_dir "agent" --exclude='build'
 
-# Stamp prebuilt runtime version so offline tarball installs skip redundant downloads
+# Stamp VERSION and .prebuilt-version consistently so offline/RC tarball installs skip redundant downloads
 if [[ -n "$RELEASE_VERSION" ]]; then
+  printf '%s\n' "$RELEASE_VERSION" > "${STAGE_DIR}/VERSION"
   printf '%s\n' "$RELEASE_VERSION" > "${STAGE_DIR}/.prebuilt-version"
 fi
 

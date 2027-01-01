@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-  Infinibay Tier 3 Offline Guest Diagnostic Collector (Windows — Read-Only, Zero-PII).
+  Infinibay Tier 3 Offline Guest Diagnostic Collector (Windows - Read-Only, Zero-PII).
 
 .DESCRIPTION
   Collects read-only VirtIO/HyperBus/Helios vGPU and default zero-override WDDM 2.x

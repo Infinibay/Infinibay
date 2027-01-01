@@ -190,29 +190,73 @@ async function runSingleOsTest (osKey, token, departmentId) {
       }
 
       if (m.setupComplete === true && m.status === 'running') {
-        console.log(`[E2E:${osKey}] setupComplete=true reached in ${Math.round((Date.now() - startedAt) / 1000)}s! Running Zero-PII Diagnostic...`)
-        const diagRes = await fetch(`${API_URL}/api/diagnostics/vms/${vmId}/run`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({})
-        })
-        const diag = await diagRes.json()
+        console.log(`[E2E:${osKey}] setupComplete=true reached in ${Math.round((Date.now() - startedAt) / 1000)}s! Waiting for post-install reboot & HyperBus stabilization...`)
+        // Windows Order 26 (shutdown /r /t 0) and Linux post-install reboot happen right after
+        // setupComplete=true is signaled. Give the guest time to reboot into the live desktop
+        // and connect InfiniService over HyperBus before declaring final verdict.
+        await sleep(25_000)
+
+        const diagDeadline = Date.now() + 180_000
+        let lastDiag = null
+        let attempt = 0
+        while (Date.now() < diagDeadline) {
+          attempt++
+          const diagRes = await fetch(`${API_URL}/api/diagnostics/vms/${vmId}/run`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ includeHeadlessProbe: true })
+          })
+          if (!diagRes.ok) {
+            console.log(`[E2E:${osKey}] Diagnostic probe #${attempt} HTTP ${diagRes.status}; retrying in 15s...`)
+            await sleep(15_000)
+            continue
+          }
+          const diag = await diagRes.json()
+          lastDiag = diag
+          const layers = Array.isArray(diag.layers) ? diag.layers : []
+          const l3Layer = layers.find(l => l.layer === 'L3')
+          const l4Layer = layers.find(l => l.layer === 'L4')
+          const l5Layer = layers.find(l => l.layer === 'L5')
+          const l6Layer = layers.find(l => l.layer === 'L6')
+          const allChecks = layers.flatMap(l => Array.isArray(l.checks) ? l.checks : [])
+          const thumbCheck = allChecks.find(c => c.id === 'L6-IGPU-03')
+          const blackFrame = thumbCheck?.evidence?.all_black_frame === true
+          const critCount = Number(diag.counts?.fail ?? 0)
+          console.log(
+            `[E2E:${osKey}] Diagnostic #${attempt}: overall=${diag.overallStatus}, critical=${critCount}, ` +
+            `l3=${l3Layer?.status ?? 'n/a'}, l4=${l4Layer?.status ?? 'n/a'}, l5=${l5Layer?.status ?? 'n/a'}, ` +
+            `l6=${l6Layer?.status ?? 'n/a'}, blackFrame=${blackFrame}`
+          )
+          if (critCount === 0 && !blackFrame && l3Layer?.status !== 'fail' && l4Layer?.status !== 'fail' && l5Layer?.status !== 'fail') {
+            break
+          }
+          if (Date.now() + 15_000 >= diagDeadline) break
+          console.log(`[E2E:${osKey}] Guest still settling after reboot; re-running diagnostic in 15s...`)
+          await sleep(15_000)
+        }
+
+        const diag = lastDiag || { overallStatus: 'UNKNOWN', layers: [], counts: { fail: 1 } }
         result.diagStatus = diag.overallStatus || 'UNKNOWN'
         const layers = Array.isArray(diag.layers) ? diag.layers : []
         const l3Layer = layers.find(l => l.layer === 'L3')
+        const l4Layer = layers.find(l => l.layer === 'L4')
         const l5Layer = layers.find(l => l.layer === 'L5')
+        const allChecks = layers.flatMap(l => Array.isArray(l.checks) ? l.checks : [])
+        const thumbCheck = allChecks.find(c => c.id === 'L6-IGPU-03')
+        const blackFrame = thumbCheck?.evidence?.all_black_frame === true
         const l3Fail = l3Layer ? l3Layer.status === 'fail' : false
+        const l4Fail = l4Layer ? l4Layer.status === 'fail' : false
         const l5Fail = l5Layer ? l5Layer.status === 'fail' : false
         const critCount = Number(diag.counts?.fail ?? 0)
-        console.log(`[E2E:${osKey}] Diagnostic overall=${result.diagStatus}, critical=${critCount}, seedIso=${seedIsoLogged}, l3=${l3Layer?.status ?? 'n/a'}, l5=${l5Layer?.status ?? 'n/a'}`)
-        if (critCount > 0 || l3Fail || l5Fail) {
-          result.reason = `Post-install diagnostic failed critical check (critical=${critCount}, l3Fail=${l3Fail}, l5Fail=${l5Fail})`
+        console.log(`[E2E:${osKey}] Final Diagnostic overall=${result.diagStatus}, critical=${critCount}, seedIso=${seedIsoLogged}, l3=${l3Layer?.status ?? 'n/a'}, l4=${l4Layer?.status ?? 'n/a'}, l5=${l5Layer?.status ?? 'n/a'}, blackFrame=${blackFrame}`)
+        if (critCount > 0 || l3Fail || l4Fail || l5Fail || blackFrame) {
+          result.reason = `Post-install diagnostic failed (critical=${critCount}, l3Fail=${l3Fail}, l4Fail=${l4Fail}, l5Fail=${l5Fail}, blackFrame=${blackFrame})`
         } else {
           result.pass = true
-          result.reason = `PASS (seedIso=${seedIsoLogged}, diag=${result.diagStatus}, critical=0)`
+          result.reason = `PASS (seedIso=${seedIsoLogged}, diag=${result.diagStatus}, critical=0, blackFrame=false)`
         }
         break
       }
