@@ -522,6 +522,56 @@ try {
     $testsigningEnabled = $false
 }
 
+# Lightweight read-only D3D11 Clear+Flush SHM RPC latency probe (detects Bug G1 Sleep(1) stalls)
+$d3d11RpcFlushMs = -1.0
+if ($gpuAccelApiD3d11) {
+    try {
+        if (-not ("HeliosRpcDiagProbe" -as [type])) {
+            Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public class HeliosRpcDiagProbe {
+    [StructLayout(LayoutKind.Sequential)] struct TEX_DESC {
+        public uint W, H, Mips, Arr, Fmt, Sc, Sq, Usage, Bind, Cpu, Misc;
+    }
+    [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(
+        IntPtr adp, int dt, IntPtr sw, uint fl, IntPtr fls, uint flc, uint sdk,
+        out IntPtr dev, out uint outFl, out IntPtr ctx);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateTexFn(IntPtr d, ref TEX_DESC td, IntPtr init, out IntPtr t);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateRtvFn(IntPtr d, IntPtr r, IntPtr desc, out IntPtr v);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void ClearRtvFn(IntPtr c, IntPtr v, float[] rgba);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate void FlushFn(IntPtr c);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint RelFn(IntPtr o);
+    static T Vt<T>(IntPtr o, int s) where T : class {
+        return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), s * IntPtr.Size), typeof(T)) as T;
+    }
+    public static double MeasureMs() {
+        IntPtr dev, ctx; uint fl;
+        if (D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out dev, out fl, out ctx) != 0) return -1.0;
+        var td = new TEX_DESC { W = 64, H = 64, Mips = 1, Arr = 1, Fmt = 87, Sc = 1, Bind = 0x20 };
+        IntPtr tex, rtv;
+        if (Vt<CreateTexFn>(dev, 5)(dev, ref td, IntPtr.Zero, out tex) != 0) { Vt<RelFn>(ctx, 2)(ctx); Vt<RelFn>(dev, 2)(dev); return -1.0; }
+        if (Vt<CreateRtvFn>(dev, 9)(dev, tex, IntPtr.Zero, out rtv) != 0) { Vt<RelFn>(tex, 2)(tex); Vt<RelFn>(ctx, 2)(ctx); Vt<RelFn>(dev, 2)(dev); return -1.0; }
+        var clr = Vt<ClearRtvFn>(ctx, 50); var fls = Vt<FlushFn>(ctx, 111);
+        float[] c = new float[] { 0.1f, 0.2f, 0.3f, 1.0f };
+        clr(ctx, rtv, c); fls(ctx);
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < 6; i++) { c[0] = (i & 1) == 0 ? 0.2f : 0.8f; clr(ctx, rtv, c); fls(ctx); }
+        sw.Stop();
+        Vt<RelFn>(rtv, 2)(rtv); Vt<RelFn>(tex, 2)(tex); Vt<RelFn>(ctx, 2)(ctx); Vt<RelFn>(dev, 2)(dev);
+        return Math.Round(sw.Elapsed.TotalMilliseconds / 6.0, 2);
+    }
+}
+'@
+        }
+        $m = [HeliosRpcDiagProbe]::MeasureMs()
+        if ($m -ge 0) { $d3d11RpcFlushMs = $m }
+    } catch {
+        $d3d11RpcFlushMs = -1.0
+    }
+}
+
 # Assemble strictly allowlisted Zero-PII payload
 $payload = [ordered]@{
     schema_version = "infinibay.guest-diag.v1"
@@ -553,6 +603,7 @@ $payload = [ordered]@{
         umd11_loaded                      = $umd11Loaded
         umd12_loaded                      = $umd12Loaded
         ogl_loaded                        = $oglLoaded
+        d3d11_rpc_flush_ms                = $d3d11RpcFlushMs
         tdr_4101_count                    = $tdr4101Count
         minidump_count                    = $minidumpCount
         dxdiag_d3d_accel                  = $dxdiagD3dAccel
